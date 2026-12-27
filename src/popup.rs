@@ -1542,6 +1542,9 @@ fn close_child_cascade(parent_hwnd: HWND) {
         close_child_cascade(child);
         uia::clear_pending(child);
         with_menu_mut(child, |c| {
+            if c.visible {
+                c.comp.hide_popup();
+            }
             c.visible = false;
             c.hover = None;
             c.pressed = None;
@@ -1793,6 +1796,7 @@ fn hide_cascade(any_hwnd: HWND, selected_slot: Option<usize>) {
         if !m.visible && selected_slot.is_none() {
             return None;
         }
+        m.comp.hide_popup();
         m.visible = false;
         m.hover = None;
         m.last_hovered_slot = None;
@@ -2550,6 +2554,24 @@ mod tests {
             (None, None)
         );
     }
+
+    #[test]
+    fn rapid_reopen_hides_retained_visuals_between_presentations() {
+        let _guard = gui_test_lock();
+        let menu = ContextMenu::<String>::new(|_| {}).expect("ContextMenu");
+        let items = Menu::new().with(MenuItem::action("open", "Open"));
+        let visible = || with_menu(menu.hwnd, |m| m.comp.popup_visible()).unwrap();
+        assert!(!visible());
+        for _ in 0..4 {
+            menu.show((100, 100), &items, ShowOptions::overflow_tray());
+            assert!(visible());
+            menu.show((100, 100), &items, ShowOptions::overflow_tray());
+            assert!(visible());
+            menu.hide();
+            assert!(!visible());
+        }
+    }
+
     #[test]
     fn two_context_menus_coexist_on_same_thread_with_auto_com_sta() {
         let _guard = gui_test_lock();

@@ -189,6 +189,7 @@ impl CompPipeline {
         let fallback_brush = compositor.CreateColorBrush()?;
 
         let root = compositor.CreateContainerVisual()?;
+        root.SetIsVisible(false)?;
         target.SetRoot(&root)?;
 
         let shadow_visual = compositor.CreateSpriteVisual()?;
@@ -500,6 +501,20 @@ impl CompPipeline {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn popup_visible(&self) -> bool {
+        self.root.IsVisible().expect("read popup root visibility")
+    }
+
+    /// The HWND is reused. Hide its retained tree as well, or DWM can present
+    /// the previous open frame before the next animation reaches the compositor.
+    pub(crate) fn hide_popup(&self) {
+        if self.root.SetIsVisible(false).is_ok() {
+            // Submit the hide before the HWND can reopen, without blocking the UI thread.
+            drop(self.compositor.RequestCommitAsync());
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn layout_and_animate(
         &self,
@@ -612,6 +627,19 @@ impl CompPipeline {
         self.border_shape.SetStrokeThickness(stroke)?;
         self.border_brush.SetColor(palette.border)?;
 
+        // A second show on a visible popup is a refresh, not a new entrance.
+        if self.root.IsVisible()? {
+            self.shadow_visual.StopAnimation(h!("Scale.Y"))?;
+            self.shadow_visual.SetScale(Vector3 {
+                X: 1.0,
+                Y: 1.0,
+                Z: 1.0,
+            })?;
+            self.content_group.StopAnimation(h!("Offset.Y"))?;
+            self.content_group.SetOffset(Vector3::default())?;
+            return Ok(());
+        }
+
         let dur = TimeSpan {
             Duration: OPEN_DURATION_100NS,
         };
@@ -662,7 +690,7 @@ impl CompPipeline {
         self.content_group
             .StartAnimation(h!("Offset.Y"), &anim_scalar(init_ty, 0.0)?)?;
 
-        Ok(())
+        self.root.SetIsVisible(true)
     }
 }
 

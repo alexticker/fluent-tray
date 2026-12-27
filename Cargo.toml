@@ -83,3 +83,7 @@ required-features = ["tray"]
 [[example]]
 name = "menu"
 required-features = ["menu"]
+
+[[example]]
+name = "reopen"
+required-features = ["tray", "menu"]

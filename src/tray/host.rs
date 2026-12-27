@@ -262,11 +262,9 @@ impl<Id: Clone + Send + 'static> Host<Id> {
                 });
                 #[cfg(feature = "menu")]
                 {
-                    self.hide_menu();
-                    if (!primary || self.primary_menu)
-                        && !self.items.is_empty()
-                        && let Err(e) = self.show_menu(_hwnd, anchor)
-                    {
+                    if (primary && !self.primary_menu) || self.items.is_empty() {
+                        self.hide_menu();
+                    } else if let Err(e) = self.show_menu(_hwnd, anchor) {
                         self.events.send(TrayEvent::Error(e));
                     }
                 }

@@ -12,6 +12,7 @@ Use Rust 1.88 or newer with the MSVC toolchain. From the repository root, run on
 | Command | Behavior |
 | --- | --- |
 | `cargo run --example tray` | Left-click the colored dot to toggle it. Right-click for a check mark and Exit. |
+| `cargo run --example reopen` | Repeatedly right-click the blue square to test the opening animation. Left-click to exit. The sample actions only log their IDs. |
 | `cargo run --example icon --no-default-features --features tray` | Run an icon without the menu renderer. Click to exit. |
 | `cargo run --example menu --no-default-features --features menu` | Open a standalone menu at the cursor. Escape dismisses it. |
 
@@ -106,6 +107,13 @@ split actions, radio groups, toggles, SVG paths, glyphs, RGBA icons, keyboard
 navigation, right-to-left layout, scrolling and UI Automation.
 
 ## Verification
+
+Run `cargo run --example reopen -- --check` on an unobstructed Windows desktop
+to check for a one-frame flash of the previous menu. The program samples a
+single vertical strip over a temporary dark window. It checks eight reopens
+with 25–80 ms gaps and four refreshes while visible. A drop of more than
+12 percentage points in visible height fails the check. It also verifies
+that the menu still animates. No screen images are saved.
 
 ```powershell
 cargo test --locked --all-features
