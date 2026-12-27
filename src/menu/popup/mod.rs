@@ -224,18 +224,6 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
         self
     }
 
-    /// Associates the popup with any window implementing [`raw_window_handle::HasWindowHandle`]
-    /// (`winit`, `tao`, `tauri`, `egui`, etc.).
-    #[cfg(feature = "raw-window-handle")]
-    pub fn owner_window<W: raw_window_handle::HasWindowHandle>(mut self, window: &W) -> Self {
-        if let Ok(handle) = window.window_handle()
-            && let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw()
-        {
-            self.owner_hwnd = Some(win32.hwnd.get());
-        }
-        self
-    }
-
     /// Registers the handler called with the owned `Id` when the user activates an item
     /// (including inside nested submenus).
     pub fn on_select(mut self, f: impl Fn(Id) + 'static) -> Self {

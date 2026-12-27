@@ -64,10 +64,8 @@ menu = [
     "windows/Win32_UI_Input_KeyboardAndMouse",
     "windows/Win32_UI_WindowsAndMessaging",
 ]
-raw-window-handle = ["menu", "dep:raw-window-handle"]
 
 [dependencies]
-raw-window-handle = { version = "0.6", optional = true }
 windows = { version = "0.62", optional = true }
 windows-core = { version = "0.62", optional = true }
 windows-numerics = { version = "0.3", optional = true }

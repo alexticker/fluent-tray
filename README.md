@@ -27,8 +27,6 @@ fluent-tray = { git = "https://github.com/alexticker/fluent-tray.git" }
 
 Both `tray` and `menu` are enabled by default. To use one independently, set
 `default-features = false` and specify `features = ["tray"]` or `features = ["menu"]`.
-The optional `raw-window-handle` feature enables `menu` and `ContextMenuBuilder::owner_window`
-for windows implementing `HasWindowHandle` 0.6.
 
 ## Manage a tray icon
 
@@ -75,6 +73,9 @@ stops its thread and closes its event stream. Multiple icons can coexist.
 
 If the framework already owns the tray, enable only `menu` and open a popup from
 the framework's context-menu handler. Map your actions to menu IDs in the application.
+To associate the popup with an existing window, pass its Win32 `HWND` as an `isize`
+to `ContextMenu::builder().owner_hwnd(hwnd)` before calling `build()`.
+
 For a thread running a Win32 message loop in a COM STA, keep a `ContextMenu` alive
 and call `show` for nonblocking display. `popup` pumps a nested loop until dismissal.
 
