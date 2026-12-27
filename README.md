@@ -18,7 +18,7 @@ Use Rust 1.88 or newer with the MSVC toolchain. From the repository root, run on
 
 ## Add a dependency
 
-Until the first crates.io release, use a local checkout or the Git repository with a GitHub account that has access.
+Until the first crates.io release, use a local checkout or depend on the public Git repository.
 
 ```toml
 [dependencies]
@@ -105,6 +105,15 @@ backdrop for acrylic when available. It uses solid colors for high contrast,
 disabled transparency or unsupported backdrops. The menu supports nested and
 split actions, radio groups, toggles, SVG paths, glyphs, RGBA icons, keyboard
 navigation, right-to-left layout, scrolling and UI Automation.
+
+## Source layout
+
+- [`src/lib.rs`](src/lib.rs) exports the public API. [`types.rs`](src/types.rs) and [`error.rs`](src/error.rs) hold shared types and errors.
+- [`src/tray/`](src/tray/) manages notification icons, the hidden window and Explorer events.
+- [`src/menu/`](src/menu/) defines menu items, icons, options, layout, themes and accessibility.
+  - [`popup/`](src/menu/popup/) handles window lifetime, input, submenus and the optional menu thread.
+  - [`render/`](src/menu/render/) draws the menu and manages composition animations, acrylic and SVG paths.
+- [`examples/`](examples/) includes standalone demos and the animation regression check.
 
 ## Verification
 

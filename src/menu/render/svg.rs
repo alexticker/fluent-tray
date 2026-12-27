@@ -1,7 +1,7 @@
 //! Zero-dependency SVG path (`M/m/L/l/H/h/V/v/C/c/S/s/Q/q/A/a/Z/z`) to Direct2D
 //! `ID2D1PathGeometry` builder for caller-supplied custom SVG icons.
 
-use crate::SvgFillRule;
+use crate::menu::SvgFillRule;
 use windows::Win32::Graphics::Direct2D::{
     Common::{
         D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,

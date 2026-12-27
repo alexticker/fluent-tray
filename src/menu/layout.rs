@@ -3,7 +3,7 @@
 //! `CascadingMenuHelper.h`, plus row layout, width measurement, and taskbar/cursor/submenu
 //! placement (including Right-to-Left mirroring).
 
-use crate::{Density, InternalItem};
+use super::{Density, InternalItem};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, IDWriteFactory, IDWriteTextFormat,
 };
@@ -357,7 +357,7 @@ pub fn place_submenu_px(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Menu, MenuItem, lower_items};
+    use crate::menu::{Menu, MenuItem, lower_items};
 
     #[test]
     fn layout_matches_official_winui3_narrow_and_comfortable_tokens() {

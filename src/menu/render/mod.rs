@@ -4,14 +4,17 @@
 //! stroked), full-color RGBA8 bitmap icons (`BitmapIcon`/`ImageIcon`), dual density
 //! (`Compact`/`Comfortable`), Right-to-Left mirroring, and `ScrollViewer` vertical scrolling.
 
-use crate::{
+mod acrylic;
+pub(super) mod composition;
+mod svg;
+
+use super::{
     CheckState, InternalItem, MenuIcon, RgbaIcon, SvgFillRule, SvgIcon,
     layout::{
         CHEVRON_MARGIN_LEFT, ICON_GLYPH_SIZE, ITEM_MARGIN_V, ITEM_PAD_H, MenuLayout,
         PRESENTER_BORDER, SEP_H, SMALL_GLYPH_SIZE, SPLIT_CHEVRON_W, SPLIT_SEP_H, content_top_inset,
         item_left_edge, measure_text,
     },
-    svg,
     theme::{MenuPalette, rgba},
 };
 use std::{collections::HashMap, sync::Arc};

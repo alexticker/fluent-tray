@@ -160,14 +160,14 @@ fn color_flood(name: &str, r: u8, g: u8, b: u8, a: f32) -> IGraphicsEffect {
     )
 }
 
-/// Builds Microsoft's official WinUI 3 `AcrylicBackgroundFillColorDefaultBrush` backed by
+/// Recreates the WinUI 3 `AcrylicBackgroundFillColorDefaultBrush` backed by
 /// Windows 11's live `HostBackdropBrush` (`DesktopAcrylicBackdrop`).
 pub(crate) fn create_acrylic_brush(
     compositor: &Compositor,
     dark: bool,
 ) -> Result<CompositionEffectBrush> {
     // Official `AcrylicBrush_themeresources.xaml` (`AcrylicBackgroundFillColorDefaultBrush`)
-    // values, verified pixel-for-pixel against live Windows 11 `DesktopAcrylicController`:
+    // values for `DesktopAcrylicController`:
     // - Light (`:95`): TintColor=#FCFCFC, LuminosityOpacity=0.85, TintOpacity=0.0,  Fallback=#F9F9F9
     // - Dark  (`:43`): TintColor=#2C2C2C, LuminosityOpacity=0.96, TintOpacity=0.15, Fallback=#2C2C2C
     let (fb, lum, tint) = if dark {

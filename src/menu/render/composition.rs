@@ -1,10 +1,10 @@
 //! `Windows.UI.Composition` visual tree, shared device-independent `ID2D1Factory1`, soft WinUI 3
-//! `DropShadow`, single-pixel `ShapeVisual` hairline border, transparent/solid/high-contrast
+//! `DropShadow`, one-DIP `ShapeVisual` hairline border, transparent/solid/high-contrast
 //! backdrop switching, single & split-button GPU hover pills, GPU device-lost recovery, and
-//! 120fps GPU `MenuPopupThemeTransition` (`LayoutTransition_partial.cpp:532-597`).
+//! compositor-driven `MenuPopupThemeTransition` (`LayoutTransition_partial.cpp:532-597`).
 
-use crate::{
-    acrylic,
+use super::acrylic;
+use crate::menu::{
     layout::{
         CONTROL_CORNER_RADIUS, CORNER_RADIUS, RowKind, RowLayout, SPLIT_CHEVRON_W, ShadowPadding,
         item_left_edge,
