@@ -362,11 +362,8 @@ pub(super) unsafe extern "system" fn menu_proc(
                         }
                     });
                 }
-                if let Some(cell) = m.popup_result.take() {
-                    let mut slot = cell.borrow_mut();
-                    if slot.is_none() {
-                        *slot = Some(None);
-                    }
+                if m.parent_hwnd.is_none() {
+                    (m.on_event)(InternalEvent::Destroyed);
                 }
                 if let Some(child) = m.child_hwnd.take() {
                     destroy_cascade(child);

@@ -116,6 +116,7 @@ pub(super) fn open_submenu_for_row(parent_hwnd: HWND, row_idx: usize, select_fir
             m.rtl,
             m.density,
             m.max_width,
+            m.open_duration,
             m.scale,
             (
                 m.card_x,
@@ -140,6 +141,7 @@ pub(super) fn open_submenu_for_row(parent_hwnd: HWND, row_idx: usize, select_fir
         rtl,
         density,
         max_width,
+        open_duration,
         scale,
         parent_card,
         row_top_px,
@@ -152,14 +154,19 @@ pub(super) fn open_submenu_for_row(parent_hwnd: HWND, row_idx: usize, select_fir
     let child_hwnd = match existing_child {
         Some(ch) => ch,
         None => {
-            match create_menu_window(Some(parent_hwnd), Some(parent_hwnd), child_depth, on_event) {
+            match create_menu_window(
+                Some(parent_hwnd),
+                Some(parent_hwnd),
+                child_depth,
+                on_event.clone(),
+            ) {
                 Ok(ch) => {
                     with_menu_mut(parent_hwnd, |m| {
                         m.child_hwnd = Some(ch);
                     });
                     ch
                 }
-                Err(_) => return,
+                Err(e) => return on_event(InternalEvent::Error(e)),
             }
         }
     };
@@ -197,6 +204,7 @@ pub(super) fn open_submenu_for_row(parent_hwnd: HWND, row_idx: usize, select_fir
         c.rtl = rtl;
         c.density = density;
         c.max_width = max_width;
+        c.open_duration = open_duration;
         c.passive = true;
 
         let layout = layout_items(&sub_items, density);
@@ -264,10 +272,7 @@ pub(super) fn open_submenu_for_row(parent_hwnd: HWND, row_idx: usize, select_fir
         c.tracking = false;
         c.visible = true;
 
-        if c.prepare_frame(open_up).is_err() && c.comp.recover_device().is_ok() {
-            c.renderer.reset_device_resources();
-            let _ = c.prepare_frame(open_up);
-        }
+        c.prepare_with_recovery(open_up)?;
         if let Some(first) = c.hover {
             let _ = c
                 .comp
@@ -275,46 +280,64 @@ pub(super) fn open_submenu_for_row(parent_hwnd: HWND, row_idx: usize, select_fir
             hover_slot = Some(c.hovered_slot());
         }
 
-        (
+        Ok((
             card_x - pad.x,
             card_y - pad.top,
             card_pw + pad.x * 2,
             card_ph + pad.top + pad.bottom,
-        )
+        ))
     });
 
-    if let Some((win_x, win_y, win_w, win_h)) = child_plan {
-        cancel_timers(child_hwnd);
-        unsafe {
-            let _ = SetWindowPos(
-                child_hwnd,
-                Some(HWND_TOPMOST),
-                win_x,
-                win_y,
-                win_w,
-                win_h,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE,
-            );
-            let _ = ShowWindow(child_hwnd, SW_SHOWNOACTIVATE);
-        }
-        sync_hook_chain(parent_hwnd);
-        sync_selection_flag(child_hwnd);
-        publish_uia(parent_hwnd);
-        publish_uia(child_hwnd);
-        if let Some(slot) = hover_slot {
-            emit_hover_if_changed(child_hwnd, slot);
-        }
+    let display = child_plan
+        .ok_or_else(unavailable)
+        .and_then(|plan| plan)
+        .and_then(|(win_x, win_y, win_w, win_h)| {
+            cancel_timers(child_hwnd);
+            unsafe {
+                SetWindowPos(
+                    child_hwnd,
+                    Some(HWND_TOPMOST),
+                    win_x,
+                    win_y,
+                    win_w,
+                    win_h,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                )
+                .map_err(|e| Error::from_win(ErrorKind::MenuUnavailable, e))?;
+                let _ = ShowWindow(child_hwnd, SW_SHOWNOACTIVATE);
+            }
+            Ok(())
+        });
+    if let Err(e) = display {
+        close_child_cascade(parent_hwnd);
+        on_event(InternalEvent::Error(e));
+        return;
+    }
+    sync_hook_chain(parent_hwnd);
+    sync_selection_flag(child_hwnd);
+    publish_uia(parent_hwnd);
+    publish_uia(child_hwnd);
+    if let Some(slot) = hover_slot {
+        emit_hover_if_changed(child_hwnd, slot);
     }
 }
 
 pub(super) fn hide_cascade(any_hwnd: HWND, selected_slot: Option<usize>) {
+    close_root(
+        any_hwnd,
+        Some(selected_slot.map_or(InternalEvent::Dismissed, InternalEvent::Selected)),
+    );
+}
+
+/// A failed presentation must clean up its visual tree without emitting a second dismissal.
+pub(super) fn close_root(any_hwnd: HWND, event: Option<InternalEvent>) {
     let root = root_of(any_hwnd);
     close_child_cascade(root);
     cancel_timers(root);
     uia::clear_pending(root);
 
     let pending = with_menu_mut(root, |m| {
-        if !m.visible && selected_slot.is_none() {
+        if !m.visible {
             return None;
         }
         m.comp.hide_popup();
@@ -328,9 +351,6 @@ pub(super) fn hide_cascade(any_hwnd: HWND, selected_slot: Option<usize>) {
         m.last_mouse_screen = None;
         m.tracking = false;
         set_selection(false);
-        if let Some(cell) = m.popup_result.as_ref() {
-            *cell.borrow_mut() = Some(selected_slot);
-        }
         Some((m.hwnd, m.hooks.take(), Rc::clone(&m.on_event)))
     })
     .flatten();
@@ -338,7 +358,7 @@ pub(super) fn hide_cascade(any_hwnd: HWND, selected_slot: Option<usize>) {
     if let Some((hwnd, hooks, on_event)) = pending {
         drop(hooks);
         unsafe {
-            if selected_slot.is_some() {
+            if matches!(event, Some(InternalEvent::Selected(_))) {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -349,9 +369,8 @@ pub(super) fn hide_cascade(any_hwnd: HWND, selected_slot: Option<usize>) {
                 CHILDID_SELF as i32,
             );
         }
-        match selected_slot {
-            Some(slot) => on_event(InternalEvent::Selected(slot)),
-            None => on_event(InternalEvent::Dismissed),
+        if let Some(event) = event {
+            on_event(event);
         }
     }
 }

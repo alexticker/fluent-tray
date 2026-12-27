@@ -1,11 +1,11 @@
 use super::{
-    Tray, TrayBuilder, TrayEvent, TrayReceiver, events, failure,
+    Tray, TrayBuilder, TrayEvent, TrayReceiver, failure,
     shell::{CALLBACK, Shell},
     win_error,
 };
-use crate::Result;
 #[cfg(feature = "menu")]
-use crate::{ContextMenu, Menu, ShowOptions, Theme};
+use crate::{ContextMenu, MenuEvent, MenuStyle, tray::MenuSource};
+use crate::{Result, channel};
 use std::{
     rc::Rc,
     sync::{OnceLock, mpsc},
@@ -35,13 +35,15 @@ pub(super) struct Host<Id> {
     #[cfg(feature = "menu")]
     popup: Option<ContextMenu<Id>>,
     #[cfg(feature = "menu")]
-    pub items: Menu<Id>,
+    pub items: MenuSource<Id>,
     #[cfg(feature = "menu")]
-    pub theme: Theme,
+    pub style: MenuStyle,
+    #[cfg(feature = "menu")]
+    hover_events: bool,
     #[cfg(feature = "menu")]
     primary_menu: bool,
     pub shell: Shell,
-    events: Rc<events::Sender<Id>>,
+    events: Rc<channel::Sender<TrayEvent<Id>>>,
 }
 
 pub(super) fn wake(hwnd: isize) {
@@ -54,7 +56,7 @@ pub(super) fn wake(hwnd: isize) {
 pub(super) fn start<Id: Clone + Send + 'static>(
     cfg: TrayBuilder<Id>,
 ) -> Result<(Tray<Id>, TrayReceiver<Id>)> {
-    let (events, receiver) = events::channel();
+    let (events, receiver) = channel::channel();
     let (commands, rx) = mpsc::channel();
     let (ready, wait) = mpsc::channel();
     let worker = thread::Builder::new()
@@ -74,7 +76,9 @@ pub(super) fn start<Id: Clone + Send + 'static>(
                     #[cfg(feature = "menu")]
                     items: cfg.menu,
                     #[cfg(feature = "menu")]
-                    theme: cfg.theme,
+                    style: cfg.style,
+                    #[cfg(feature = "menu")]
+                    hover_events: cfg.hover_events,
                     #[cfg(feature = "menu")]
                     primary_menu: cfg.primary_menu,
                 };
@@ -262,10 +266,10 @@ impl<Id: Clone + Send + 'static> Host<Id> {
                 });
                 #[cfg(feature = "menu")]
                 {
-                    if (primary && !self.primary_menu) || self.items.is_empty() {
+                    if primary && !self.primary_menu {
                         self.hide_menu();
                     } else if let Err(e) = self.show_menu(_hwnd, anchor) {
-                        self.events.send(TrayEvent::Error(e));
+                        self.events.send(TrayEvent::Menu(MenuEvent::Error(e)));
                     }
                 }
             }
@@ -281,24 +285,37 @@ impl<Id: Clone + Send + 'static> Host<Id> {
 
     #[cfg(feature = "menu")]
     fn show_menu(&mut self, hwnd: HWND, anchor: super::TrayAnchor) -> Result<()> {
-        if self.popup.is_none() {
-            let events = self.events.clone();
-            self.popup = Some(
-                ContextMenu::builder()
-                    .owner_hwnd(hwnd.0 as isize)
-                    .on_select(move |id| events.send(TrayEvent::MenuAction(id)))
-                    .build()?,
-            );
-        }
-        let opts = if anchor.from_overflow {
-            ShowOptions::overflow_tray()
-        } else {
-            ShowOptions::taskbar()
+        let generated;
+        let items = match &mut self.items {
+            MenuSource::Static(items) => items,
+            MenuSource::Dynamic(provider) => {
+                generated = provider();
+                &generated
+            }
         };
-        if let Some(menu) = &self.popup {
-            menu.show(anchor.position, &self.items, opts.theme(self.theme));
+        if items.is_empty() {
+            self.hide_menu();
+            return Ok(());
         }
-        Ok(())
+        let menu = match &mut self.popup {
+            Some(menu) => menu,
+            None => {
+                let events = self.events.clone();
+                let hover = self.hover_events;
+                self.popup.insert(
+                    ContextMenu::builder()
+                        .owner_hwnd(hwnd.0 as isize)
+                        .on_event(move |event| {
+                            if hover || !matches!(event, MenuEvent::Hovered(_)) {
+                                events.send(TrayEvent::Menu(event));
+                            }
+                        })
+                        .build()?,
+                )
+            }
+        };
+        menu.set_style(self.style);
+        menu.show(items, anchor)
     }
 }
 
@@ -307,6 +324,61 @@ mod tests {
     use super::*;
     use crate::TrayIcon;
     use std::time::{Duration, Instant};
+    #[cfg(feature = "menu")]
+    #[test]
+    fn provider_refreshes_on_activation_and_forwards_opt_in_hover() {
+        use crate::{Menu, MenuAnchor};
+        let mut count = 0u32;
+        let (tray, mut events) = TrayBuilder::<u32>::default()
+            .visible(false)
+            .menu_hover_events(true)
+            .menu_provider(move || {
+                count += 1;
+                Menu::new().action(count, "Select")
+            })
+            .build()
+            .unwrap();
+        let raw = tray.hwnd;
+        let activate = move |host: &mut Host<u32>| {
+            let mut anchor = host.shell.anchor(WPARAM(0x0010_0010));
+            anchor.from_overflow = false;
+            assert_eq!(MenuAnchor::from(anchor), MenuAnchor::taskbar(16, 16));
+            anchor.from_overflow = true;
+            assert_eq!(MenuAnchor::from(anchor), MenuAnchor::overflow(16, 16));
+            host.show_menu(HWND(raw as *mut _), anchor)?;
+            if let Some(menu) = host.popup.as_ref()
+                && menu.is_visible()
+            {
+                menu.activate_first_for_test();
+            }
+            Ok(())
+        };
+        for id in [1, 2] {
+            tray.update(activate).unwrap();
+            assert_eq!(
+                events.try_recv(),
+                Some(TrayEvent::Menu(MenuEvent::Hovered(Some(id))))
+            );
+            assert_eq!(
+                events.try_recv(),
+                Some(TrayEvent::Menu(MenuEvent::Selected(id)))
+            );
+        }
+        tray.set_menu_provider(Menu::new).unwrap();
+        tray.update(activate).unwrap();
+        assert!(events.try_recv().is_none());
+        tray.set_menu(Menu::new().action(42u32, "Static")).unwrap();
+        tray.update(activate).unwrap();
+        assert_eq!(
+            events.try_recv(),
+            Some(TrayEvent::Menu(MenuEvent::Hovered(Some(42))))
+        );
+        assert_eq!(
+            events.try_recv(),
+            Some(TrayEvent::Menu(MenuEvent::Selected(42)))
+        );
+    }
+
     #[test]
     fn hidden_owners_are_independent_and_close_cleanly() {
         fn send_sync<T: Send + Sync>() {}
@@ -373,7 +445,7 @@ mod tests {
         assert!(left && mid);
         #[cfg(feature = "menu")]
         {
-            let items = Menu::new().with(crate::MenuItem::action("exit", "Exit"));
+            let items = crate::Menu::new().with(crate::MenuItem::action("exit", "Exit"));
             tray.set_menu(items).unwrap();
             let raw = tray.hwnd;
             tray.update(move |host| {
@@ -388,7 +460,7 @@ mod tests {
         #[cfg(feature = "menu")]
         assert_eq!(
             events.try_recv(),
-            Some(TrayEvent::MenuAction("exit".to_owned()))
+            Some(TrayEvent::Menu(MenuEvent::Selected("exit".to_owned())))
         );
         drop(tray);
         assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());

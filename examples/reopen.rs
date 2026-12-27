@@ -1,6 +1,8 @@
 //! Right-click the blue icon repeatedly, or run with --check to sample the
 //! displayed menu height during a burst of close/open and refresh requests.
-use fluent_tray::{ContextMenu, Menu, MenuItem, ShowOptions, Theme, Tray, TrayEvent, TrayIcon};
+use fluent_tray::{
+    ContextMenu, Menu, MenuAnchor, MenuEvent, MenuItem, MenuStyle, Theme, Tray, TrayEvent, TrayIcon,
+};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
@@ -39,8 +41,8 @@ fn main() -> Result<()> {
     while let Some(event) = events.recv_blocking() {
         match event {
             TrayEvent::Click(_) => break,
-            TrayEvent::MenuAction(id) if id == "quit" => break,
-            TrayEvent::Error(e) => return Err(e.into()),
+            TrayEvent::Menu(MenuEvent::Selected(id)) if id == "quit" => break,
+            TrayEvent::Error(e) | TrayEvent::Menu(MenuEvent::Error(e)) => return Err(e.into()),
             _ => println!("{event:?}"),
         }
     }
@@ -131,16 +133,12 @@ fn check() -> Result<()> {
         )?;
         (x, y, bg)
     };
-    let popup = ContextMenu::<String>::builder().build()?;
+    let popup = ContextMenu::<String>::builder()
+        .style(MenuStyle::default().theme(Theme::Light))
+        .build()?;
     let items = items();
-    let show = || {
-        popup.show(
-            (x, y),
-            &items,
-            ShowOptions::overflow_tray().theme(Theme::Light),
-        )
-    };
-    show();
+    let show = || popup.show(&items, MenuAnchor::overflow(x, y));
+    show()?;
     frames(400, || Ok(()))?;
     let rect = popup_rect()?;
     let full = height(rect)?;
@@ -157,7 +155,7 @@ fn check() -> Result<()> {
             popup.hide();
             frames(gap, || Ok(()))?;
         }
-        show();
+        show()?;
         // Sample one refresh before pumping the composition queue. This is
         // where a reused HWND can already be visible with its previous frame.
         unsafe {

@@ -315,6 +315,36 @@ impl<Id> Menu<Id> {
         Self(Vec::new())
     }
 
+    /// Appends an action. Use `with(MenuItem::action(...).icon(...))` for custom rows.
+    pub fn action(self, id: impl Into<Id>, label: impl Into<String>) -> Self {
+        self.with(MenuItem::action(id, label))
+    }
+
+    /// Appends a toggle with the supplied checked state.
+    pub fn toggle(self, id: impl Into<Id>, label: impl Into<String>, checked: bool) -> Self {
+        self.with(MenuItem::toggle(id, label, checked))
+    }
+
+    /// Appends a single radio item.
+    pub fn radio(self, id: impl Into<Id>, label: impl Into<String>, selected: bool) -> Self {
+        self.with(MenuItem::radio(id, label, selected))
+    }
+
+    /// Appends a cascading submenu.
+    pub fn submenu(self, label: impl Into<String>, items: Menu<Id>) -> Self {
+        self.with(MenuItem::submenu(label, items))
+    }
+
+    /// Appends a primary action with a separate submenu arrow.
+    pub fn split(self, id: impl Into<Id>, label: impl Into<String>, items: Menu<Id>) -> Self {
+        self.with(MenuItem::split(id, label, items))
+    }
+
+    /// Appends a separator.
+    pub fn separator(self) -> Self {
+        self.with(MenuItem::separator())
+    }
+
     /// Appends an item in chained builder style.
     pub fn with(mut self, item: impl Into<MenuItem<Id>>) -> Self {
         self.0.push(item.into());

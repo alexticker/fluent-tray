@@ -15,6 +15,10 @@ pub enum ErrorKind {
     Graphics,
     /// A tray icon, owner thread or shell operation failed.
     Tray,
+    /// Invalid menu contents, coordinates or UI-thread usage.
+    InvalidInput,
+    /// Popup window, thread or command queue unavailable.
+    MenuUnavailable,
     /// Another Win32 or thread initialization error.
     Other,
 }

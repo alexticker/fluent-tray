@@ -5,18 +5,24 @@
 //! and plain Rust types, so callers need no direct Windows bindings.
 #![cfg(any(feature = "tray", feature = "menu"))]
 
+mod channel;
 mod error;
 mod types;
 
 pub use error::{Error, ErrorKind, Result};
-pub use types::{Point, RgbaIcon};
+pub use types::{MenuEvent, Point, Rect, RgbaIcon};
 
 #[cfg(feature = "menu")]
 pub mod menu;
 #[cfg(feature = "menu")]
-pub use menu::*;
+pub use menu::{ContextMenu, Menu, MenuAnchor, MenuItem, MenuStyle, Theme};
 
 #[cfg(feature = "tray")]
 pub mod tray;
 #[cfg(feature = "tray")]
-pub use tray::*;
+pub use tray::{Tray, TrayEvent, TrayIcon};
+
+// Keep public examples in sync with the API without executing interactive demos.
+#[cfg(all(doctest, feature = "tray", feature = "menu"))]
+#[doc = include_str!("../README.md")]
+struct Readme;

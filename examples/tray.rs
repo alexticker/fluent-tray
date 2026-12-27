@@ -1,4 +1,8 @@
-use fluent_tray::{Menu, MenuItem, TrayBuilder, TrayEvent, TrayIcon};
+use fluent_tray::{Menu, MenuEvent, MenuItem, TrayEvent, TrayIcon, tray::TrayBuilder};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
@@ -8,8 +12,8 @@ enum Action {
 
 fn menu(enabled: bool) -> Menu<Action> {
     Menu::new()
-        .with(MenuItem::toggle(Action::Toggle, "Enabled", enabled))
-        .with_separator()
+        .toggle(Action::Toggle, "Enabled", enabled)
+        .separator()
         .with(MenuItem::action(Action::Quit, "Exit").icon('\u{E7E8}'))
 }
 
@@ -29,23 +33,23 @@ fn icon(enabled: bool) -> fluent_tray::Result<TrayIcon> {
 }
 
 fn main() -> fluent_tray::Result<()> {
-    let mut enabled = true;
+    let state = Arc::new(AtomicBool::new(true));
+    let snapshot = state.clone();
     let (tray, mut events) = TrayBuilder::<Action>::default()
-        .icon(icon(enabled)?)
+        .icon(icon(true)?)
         .tooltip("Enabled")
-        .menu(menu(enabled))
+        .menu_provider(move || menu(snapshot.load(Ordering::Relaxed)))
         .build()?;
     println!("Click to toggle. Right-click for the menu and Exit.");
     while let Some(event) = events.recv_blocking() {
         match event {
-            TrayEvent::MenuAction(Action::Quit) => break,
-            TrayEvent::Click(_) | TrayEvent::MenuAction(Action::Toggle) => {
-                enabled = !enabled;
+            TrayEvent::Menu(MenuEvent::Selected(Action::Quit)) => break,
+            TrayEvent::Click(_) | TrayEvent::Menu(MenuEvent::Selected(Action::Toggle)) => {
+                let enabled = !state.fetch_xor(true, Ordering::Relaxed);
                 tray.set_icon(icon(enabled)?)?;
                 tray.set_tooltip(if enabled { "Enabled" } else { "Disabled" })?;
-                tray.set_menu(menu(enabled))?;
             }
-            TrayEvent::Error(e) => eprintln!("{e}"),
+            TrayEvent::Error(e) | TrayEvent::Menu(MenuEvent::Error(e)) => eprintln!("{e}"),
             _ => {}
         }
     }

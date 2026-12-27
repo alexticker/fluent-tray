@@ -11,7 +11,7 @@ Use Rust 1.88 or newer with the MSVC toolchain. From the repository root, run on
 
 | Command | Behavior |
 | --- | --- |
-| `cargo run --example tray` | Left-click the colored dot to toggle it. Right-click for a check mark and Exit. |
+| `cargo run --example tray` | Left-click to toggle the icon. Right-click to build a menu from the latest state. |
 | `cargo run --example reopen` | Repeatedly right-click the blue square to test the opening animation. Left-click to exit. The sample actions only log their IDs. |
 | `cargo run --example icon --no-default-features --features tray` | Run an icon without the menu renderer. Click to exit. |
 | `cargo run --example menu --no-default-features --features menu` | Open a standalone menu at the cursor. Escape dismisses it. |
@@ -30,11 +30,11 @@ Both `tray` and `menu` are enabled by default. To use one independently, set
 
 ## Manage a tray icon
 
-```rust
-use fluent_tray::{Menu, MenuItem, Tray, TrayEvent};
+```rust,no_run
+use fluent_tray::{Menu, MenuEvent, Tray, TrayEvent};
 
 fn main() -> fluent_tray::Result<()> {
-    let menu = Menu::new().with(MenuItem::action("exit", "Exit"));
+    let menu = Menu::new().action("exit", "Exit");
     let (tray, mut events) = Tray::builder()
         .tooltip("Demo")
         .menu(menu)
@@ -43,8 +43,8 @@ fn main() -> fluent_tray::Result<()> {
     while let Some(event) = events.recv_blocking() {
         match event {
             TrayEvent::Click(anchor) => println!("{:?}", anchor.position),
-            TrayEvent::MenuAction(id) if id == "exit" => break,
-            TrayEvent::Error(err) => eprintln!("{err}"),
+            TrayEvent::Menu(MenuEvent::Selected(id)) if id == "exit" => break,
+            TrayEvent::Error(err) | TrayEvent::Menu(MenuEvent::Error(err)) => eprintln!("{err}"),
             _ => {}
         }
     }
@@ -57,9 +57,10 @@ Each tray owns a hidden top-level window and a dedicated Windows thread.
 Keep the handle alive while the icon is in use. Dropping it removes the icon,
 stops its thread and closes its event stream. Multiple icons can coexist.
 
-- Use `TrayBuilder::<Action>::default()` for typed IDs. A right-click opens the attached menu.
+- Use `fluent_tray::tray::TrayBuilder::<Action>::default()` for typed IDs. A right-click opens the attached menu.
   Add `.menu_on_click(true)` to also open it on primary activation.
 - Update state with `set_icon`, `set_tooltip`, `set_visible`, `set_menu` and `set_theme`.
+  Use `set_menu_style` to change the entire appearance on the next activation.
   These calls wait for the owner thread and return errors to the caller.
 - Use `TrayIcon::from_rgba` for dynamic images, or `Resource` and `AdaptiveResource` for
   executable icon resources. The adaptive variant follows the taskbar's light or dark setting.
@@ -69,6 +70,24 @@ stops its thread and closes its event stream. Multiple icons can coexist.
   the position, optional icon and monitor bounds, work area, DPI and an overflow-panel hint.
   Convert physical pixels to your framework's local coordinates using the target monitor's origin and scale.
 
+## Build menus from application state
+
+Chain `action`, `toggle`, `radio`, `separator`, `submenu` and `split` for common rows.
+Use `.with(MenuItem::action(...).icon(...).shortcut(...))` to customize a row.
+
+Attach a fixed menu with `.menu(items)` or rebuild it on every activation with
+`.menu_provider(move || build_menu(...))`. Providers run on the tray thread.
+Read a fast state snapshot there. Avoid I/O and synchronous waits on the application UI.
+See [the typed tray example](examples/tray.rs) for a toggle backed by an atomic flag.
+
+`set_menu` and `set_menu_provider` replace each other and close the current menu.
+An empty tray menu skips display. An explicit standalone request with no items
+returns `ErrorKind::InvalidInput`.
+
+The tray forwards selections, dismissals and menu errors as `TrayEvent::Menu(event)`.
+Enable `.menu_hover_events(true)` to also receive `MenuEvent::Hovered`. The
+`TrayEvent::Hover` notification belongs to the icon itself.
+
 ## Integrate with NSH or another UI loop
 
 If the framework already owns the tray, enable only `menu` and open a popup from
@@ -76,34 +95,76 @@ the framework's context-menu handler. Map your actions to menu IDs in the applic
 To associate the popup with an existing window, pass its Win32 `HWND` as an `isize`
 to `ContextMenu::builder().owner_hwnd(hwnd)` before calling `build()`.
 
-For a thread running a Win32 message loop in a COM STA, keep a `ContextMenu` alive
-and call `show` for nonblocking display. `popup` pumps a nested loop until dismissal.
+On a Win32 UI thread using a COM STA, keep a `ContextMenu` alive and reuse it.
+For an MTA thread or an application without a Win32 loop, use `menu::ThreadedMenu`.
+Its callbacks run on the dedicated menu thread.
 
-```rust
-use fluent_tray::menu::{ContextMenu, Menu, MenuItem, ShowOptions};
+```rust,no_run
+use fluent_tray::{ContextMenu, Menu, MenuAnchor, MenuStyle, Theme};
+use fluent_tray::menu::{Background, Density};
 
 fn choose(x: i32, y: i32) -> fluent_tray::Result<Option<String>> {
-    let popup = ContextMenu::<String>::builder().build()?;
-    let items = Menu::new().with(MenuItem::action("open", "Open"));
-    Ok(popup.popup((x, y), &items, ShowOptions::cursor()))
+    let style = MenuStyle::default()
+        .theme(Theme::System)
+        .density(Density::Compact)
+        .background(Background::System);
+    let popup = ContextMenu::builder().style(style).build()?;
+    let items = Menu::new().action("open", "Open").separator().action("exit", "Exit");
+    popup.show_blocking(&items, MenuAnchor::point(x, y))
 }
 ```
 
-For an MTA thread or a process without its own Win32 loop, use `ThreadedMenu::spawn`.
-Its callbacks execute on the menu thread. Calling a blocking popup on that same
-menu inside a callback returns `None` to prevent deadlock. Use `show` to queue another popup.
+Both menu types support the following calls.
+
+| Call | Behavior |
+| --- | --- |
+| `show(&items, anchor)?` | Display and handle events in callbacks. On a dedicated thread, success means the command was queued. Use `spawn_with_events` to observe later errors. |
+| `show_blocking(&items, anchor)?` | Wait for a result. A local menu pumps Win32 messages. Blocking from the dedicated menu's own callback returns an error. |
+| `show_async(&items, anchor).await?` | Await a result on any executor. A local menu still needs its UI thread to dispatch messages. |
+
+Both waiting calls return `Ok(Some(id))` on selection, `Ok(None)` on dismissal or
+replacement and `Err(error)` on failure. Registered callbacks still run. Dropping
+a future stops waiting and leaves the menu open. Call `hide()` to dismiss it.
+
+```rust,no_run
+use fluent_tray::menu::{Menu, MenuAnchor, ThreadedMenu};
+
+async fn choose() -> fluent_tray::Result<Option<String>> {
+    let popup = ThreadedMenu::<String>::spawn(|_| {})?;
+    let items = Menu::new().action("settings", "Settings");
+    popup.show_async(&items, MenuAnchor::cursor()).await
+}
+```
+
+Pass a `Point`, `(x, y)`, `Rect` or `tray::TrayAnchor` directly. A rectangle anchors
+the menu above or below a control. A tray anchor automatically selects taskbar or
+non-activating overflow placement. For custom tray integrations use
+`MenuAnchor::taskbar(x, y)` or `MenuAnchor::overflow(x, y)`.
 
 If this crate owns the icon, move the receiver into an async UI task and use
 `while let Some(event) = events.recv().await` to update framework state on the UI thread.
 Keep the tray handle in application state. Leave the menu detached to handle
 `TrayEvent::ContextMenu` with your own renderer.
 
+## Migrating from the earlier Git API
+
+| Previous API | Current API |
+| --- | --- |
+| `TrayEvent::MenuAction(id)` | `TrayEvent::Menu(MenuEvent::Selected(id))` |
+| `ShowOptions` | Set `MenuStyle` on the builder with `style` or `menu_style`. Pass `MenuAnchor` at display time. |
+| `show(pos, &items, opts)` | `show(&items, pos)?` for point placement |
+| `show_at_cursor(&items, opts)` | `show(&items, MenuAnchor::cursor())?` |
+| `popup` and `popup_at_cursor` | `show_blocking(&items, anchor)?` |
+| `ThreadedMenu::hide()` | Handle its `Result` with `hide()?` |
+| Root imports of advanced types | Import from `fluent_tray::menu` or `fluent_tray::tray` |
+
 ## Rendering and input
 
 The popup is drawn with Windows Composition, Direct2D and DirectWrite. It follows
 WinUI menu styling without hosting XAML. On Windows 11 the renderer uses a host
-backdrop for acrylic when available. It uses solid colors for high contrast,
-disabled transparency or unsupported backdrops. The menu supports nested and
+backdrop for acrylic when available. The default follows system transparency.
+High contrast and unsupported backdrops use solid colors. `MenuStyle::open_duration`
+controls the 250 ms entrance animation. Use `Duration::ZERO` to disable it. The menu supports nested and
 split actions, radio groups, toggles, SVG paths, glyphs, RGBA icons, keyboard
 navigation, right-to-left layout, scrolling and UI Automation.
 

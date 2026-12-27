@@ -1,4 +1,3 @@
-use super::TrayEvent;
 use std::{
     collections::VecDeque,
     future::poll_fn,
@@ -17,12 +16,12 @@ struct Queue<T> {
     ready: Condvar,
 }
 
-pub(super) struct Sender<Id>(Arc<Queue<TrayEvent<Id>>>);
+pub(crate) struct Sender<T>(Arc<Queue<T>>);
 
-/// Single consumer of tray events. Dropping the tray closes the stream after queued events.
-pub struct TrayReceiver<Id = String>(Arc<Queue<TrayEvent<Id>>>);
+/// Single consumer. Closing the sender lets the receiver drain queued events.
+pub struct Receiver<T>(Arc<Queue<T>>);
 
-pub(super) fn channel<Id>() -> (Sender<Id>, TrayReceiver<Id>) {
+pub(crate) fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let q = Arc::new(Queue {
         state: Mutex::new(State {
             pending: VecDeque::new(),
@@ -31,11 +30,11 @@ pub(super) fn channel<Id>() -> (Sender<Id>, TrayReceiver<Id>) {
         }),
         ready: Condvar::new(),
     });
-    (Sender(q.clone()), TrayReceiver(q))
+    (Sender(q.clone()), Receiver(q))
 }
 
-impl<Id> Sender<Id> {
-    pub(super) fn send(&self, event: TrayEvent<Id>) {
+impl<T> Sender<T> {
+    pub(crate) fn send(&self, event: T) {
         let wake = {
             let mut state = self.0.state.lock().unwrap();
             if state.closed {
@@ -50,7 +49,7 @@ impl<Id> Sender<Id> {
         }
     }
 }
-impl<Id> Drop for Sender<Id> {
+impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         let wake = {
             let mut state = self.0.state.lock().unwrap();
@@ -64,9 +63,9 @@ impl<Id> Drop for Sender<Id> {
     }
 }
 
-impl<Id> TrayReceiver<Id> {
+impl<T> Receiver<T> {
     /// Wait for the next event on any async executor, including NSH's UI executor.
-    pub async fn recv(&mut self) -> Option<TrayEvent<Id>> {
+    pub async fn recv(&mut self) -> Option<T> {
         poll_fn(|cx| {
             let mut state = self.0.state.lock().unwrap();
             if state.closed || !state.pending.is_empty() {
@@ -80,7 +79,7 @@ impl<Id> TrayReceiver<Id> {
     }
 
     /// Wait on a worker or CLI thread. Use `recv` in an async application.
-    pub fn recv_blocking(&mut self) -> Option<TrayEvent<Id>> {
+    pub fn recv_blocking(&mut self) -> Option<T> {
         let state = self.0.state.lock().unwrap();
         let mut state = self
             .0
@@ -91,12 +90,12 @@ impl<Id> TrayReceiver<Id> {
     }
 
     /// Take an event without waiting.
-    pub fn try_recv(&mut self) -> Option<TrayEvent<Id>> {
+    pub fn try_recv(&mut self) -> Option<T> {
         self.0.state.lock().unwrap().pending.pop_front()
     }
 }
 
-impl<Id> Drop for TrayReceiver<Id> {
+impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap();
         state.closed = true;
@@ -131,16 +130,13 @@ mod tests {
         {
             let mut next = pin!(rx.recv());
             assert!(next.as_mut().poll(&mut cx).is_pending());
-            tx.send(TrayEvent::MenuAction(1));
+            tx.send(1);
             assert!(signal.0.load(Ordering::Acquire));
-            assert_eq!(
-                next.poll(&mut cx),
-                Poll::Ready(Some(TrayEvent::MenuAction(1)))
-            );
+            assert_eq!(next.poll(&mut cx), Poll::Ready(Some(1)));
         }
-        tx.send(TrayEvent::MenuAction(2));
+        tx.send(2);
         drop(tx);
-        assert_eq!(rx.recv_blocking(), Some(TrayEvent::MenuAction(2)));
+        assert_eq!(rx.recv_blocking(), Some(2));
         assert!(rx.recv_blocking().is_none());
     }
 }

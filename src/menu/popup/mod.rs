@@ -1,6 +1,6 @@
 //! Win32 popup lifecycle, automatic COM STA initialization, cascading submenus,
 //! `SplitMenuFlyoutItem`, Right-to-Left mirroring, vertical `ScrollViewer`, UI Automation,
-//! event-driven and blocking `popup()` single-threaded [`ContextMenu`], and thread-safe
+//! event-driven, blocking and async selection on a single-threaded [`ContextMenu`], and thread-safe
 //! `Send + Sync` [`ThreadedMenu`].
 
 mod cascade;
@@ -12,23 +12,23 @@ mod threaded;
 mod window;
 
 use super::{
-    CheckState, Density, FlowDirection, InternalItem, MenuEvent, MenuItem, Placement, Point,
-    ShowOptions, Theme,
+    Background, CheckState, Density, FlowDirection, InternalItem, MenuAnchor, MenuEvent, MenuItem,
+    MenuStyle, Placement, Theme,
     layout::{
         MIN_W, MenuLayout, RowKind, SPLIT_CHEVRON_W, SUBMENU_OVERLAP_DIP, ShadowPadding,
         content_top_inset, item_left_edge, layout_items, measure_menu_width, place_menu_px,
-        place_submenu_px, place_taskbar_menu_px,
+        place_rect_menu_px, place_submenu_px, place_taskbar_menu_px,
     },
     lower_items,
     render::composition::{self, CompPipeline, HitTarget, HitZone},
     render::{DrawParams, MenuRenderer},
     theme::{
-        cursor_position, supports_host_backdrop, system_dark, system_high_contrast,
-        system_menu_show_delay_ms, system_rtl, system_transparency_enabled,
+        supports_host_backdrop, system_dark, system_high_contrast, system_menu_show_delay_ms,
+        system_rtl, system_transparency_enabled,
     },
     uia::{self, ItemRole, UiaItem, UiaRequest, WM_MENU_UIA},
 };
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, channel};
 use cascade::{close_child_cascade, deepest_visible, hide_cascade, open_submenu_for_row, root_of};
 use hooks::{
     ActiveHooks, MAX_CASCADE_DEPTH, WM_MENU_DISMISS, WM_MENU_KEY, modifier_key_down, set_chain,
@@ -77,11 +77,12 @@ const SUBMENU_CLOSE_TIMER_ID: usize = 2;
 
 type EventDispatch = Rc<dyn Fn(InternalEvent)>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InternalEvent {
     Selected(usize),
     Hovered(Option<usize>),
     Dismissed,
+    Error(Error),
+    Destroyed,
 }
 
 struct ComStaGuard {
@@ -183,7 +184,7 @@ struct MenuState {
     visible: bool,
     hooks: Option<ActiveHooks>,
     on_event: EventDispatch,
-    popup_result: Option<Rc<RefCell<Option<Option<usize>>>>>,
+    open_duration: std::time::Duration,
 }
 
 fn with_menu<R>(hwnd: HWND, f: impl FnOnce(&MenuState) -> R) -> Option<R> {
@@ -201,6 +202,7 @@ type DismissCallback = Rc<dyn Fn()>;
 /// Builder for single-threaded [`ContextMenu`].
 pub struct ContextMenuBuilder<Id = String> {
     owner_hwnd: Option<isize>,
+    style: MenuStyle,
     on_select: Option<SelectCallback<Id>>,
     on_dismiss: Option<DismissCallback>,
     on_event: Option<EventCallback<Id>>,
@@ -210,6 +212,7 @@ impl<Id> Default for ContextMenuBuilder<Id> {
     fn default() -> Self {
         Self {
             owner_hwnd: None,
+            style: MenuStyle::default(),
             on_select: None,
             on_dismiss: None,
             on_event: None,
@@ -218,6 +221,12 @@ impl<Id> Default for ContextMenuBuilder<Id> {
 }
 
 impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
+    /// Set the appearance for all presentations, including submenus.
+    pub fn style(mut self, style: MenuStyle) -> Self {
+        self.style = style;
+        self
+    }
+
     /// Associates the popup with an owning Win32 window handle (`HWND` cast to `isize`).
     pub fn owner_hwnd(mut self, hwnd: isize) -> Self {
         self.owner_hwnd = (hwnd != 0).then_some(hwnd);
@@ -238,7 +247,7 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
         self
     }
 
-    /// Registers a unified [`MenuEvent`] handler receiving `Selected`, `Hovered`, and `Dismissed`.
+    /// Registers a unified [`MenuEvent`] handler for selections, hover changes, dismissals and errors.
     pub fn on_event(mut self, f: impl Fn(MenuEvent<Id>) + 'static) -> Self {
         self.on_event = Some(Rc::new(f));
         self
@@ -250,6 +259,8 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
         ensure_com_sta()?;
 
         let active_ids: Rc<RefCell<Vec<Id>>> = Rc::new(RefCell::new(Vec::new()));
+        let pending = Rc::new(RefCell::new(None));
+        let waiting = pending.clone();
         let ids_ref = Rc::clone(&active_ids);
         let select_cb = self.on_select;
         let dismiss_cb = self.on_dismiss;
@@ -258,6 +269,7 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
         let dispatch: EventDispatch = Rc::new(move |ev| match ev {
             InternalEvent::Selected(slot) => {
                 let id = ids_ref.borrow().get(slot).cloned();
+                complete(&waiting, Ok(id.clone()));
                 if let Some(id) = id {
                     if let Some(cb) = event_cb.as_ref() {
                         cb(MenuEvent::Selected(id.clone()));
@@ -273,7 +285,14 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
                     cb(MenuEvent::Hovered(id));
                 }
             }
+            InternalEvent::Destroyed => complete(&waiting, Err(unavailable())),
+            InternalEvent::Error(error) => {
+                if let Some(cb) = &event_cb {
+                    cb(MenuEvent::Error(error));
+                }
+            }
             InternalEvent::Dismissed => {
+                complete(&waiting, Ok(None));
                 if let Some(cb) = event_cb.as_ref() {
                     cb(MenuEvent::Dismissed);
                 }
@@ -285,7 +304,12 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
 
         let owner = self.owner_hwnd.map(|raw| HWND(raw as *mut _));
         let hwnd = create_menu_window(owner, None, 0, dispatch)?;
-        Ok(ContextMenu { hwnd, active_ids })
+        Ok(ContextMenu {
+            hwnd,
+            active_ids,
+            pending,
+            style: self.style,
+        })
     }
 }
 
@@ -297,6 +321,35 @@ impl<Id: Clone + 'static> ContextMenuBuilder<Id> {
 pub struct ContextMenu<Id = String> {
     hwnd: HWND,
     active_ids: Rc<RefCell<Vec<Id>>>,
+    pending: Pending<Id>,
+    style: MenuStyle,
+}
+
+type Reply<Id> = channel::Sender<Result<Option<Id>>>;
+type Pending<Id> = Rc<RefCell<Option<Reply<Id>>>>;
+
+fn unavailable() -> Error {
+    Error::custom(
+        ErrorKind::MenuUnavailable,
+        "Menu window or UI thread is no longer available",
+    )
+}
+
+fn complete<Id>(pending: &Pending<Id>, result: Result<Option<Id>>) {
+    let reply = pending.borrow_mut().take();
+    if let Some(reply) = reply {
+        reply.send(result);
+    }
+}
+
+fn validate_items<Id>(items: &[MenuItem<Id>]) -> Result<()> {
+    if items.is_empty() {
+        return Err(Error::custom(
+            ErrorKind::InvalidInput,
+            "Cannot show an empty menu",
+        ));
+    }
+    Ok(())
 }
 
 impl<Id: Clone + 'static> ContextMenu<Id> {
@@ -321,79 +374,95 @@ impl<Id: Clone + 'static> ContextMenu<Id> {
         with_menu(self.hwnd, |m| m.visible).unwrap_or(false)
     }
 
-    /// Shows `items` anchored at `pos` (`(x, y)` or [`Point`]) with the given [`ShowOptions`].
-    pub fn show(&self, pos: impl Into<Point>, items: &[MenuItem<Id>], opts: ShowOptions) {
-        if items.is_empty() {
-            return;
-        }
-        let (lowered, ids) = lower_items(items);
-        *self.active_ids.borrow_mut() = ids;
-        let p = pos.into();
-        show_internal(self.hwnd, POINT { x: p.x, y: p.y }, lowered, opts);
+    /// Update the style for the next presentation.
+    pub fn set_style(&mut self, style: MenuStyle) {
+        self.style = style;
     }
 
-    /// Shows `items` at the current cursor position (`GetCursorPos`), requiring zero `windows`
-    /// crate dependency in caller code.
-    pub fn show_at_cursor(&self, items: &[MenuItem<Id>], opts: ShowOptions) {
-        if let Some(pos) = cursor_position() {
-            self.show(pos, items, opts);
-        }
+    /// Show without blocking. A new presentation completes any previous wait with `Ok(None)`.
+    pub fn show(&self, items: &[MenuItem<Id>], anchor: impl Into<MenuAnchor>) -> Result<()> {
+        self.present(items, anchor.into(), None)
     }
 
-    /// Shows `items` modally like Win32 `TrackPopupMenuEx(TPM_RETURNCMD)`, pumping messages on the
-    /// current thread until the user selects an item or dismisses the menu, returning `Option<Id>`.
-    ///
-    /// Registered `on_event` / `on_select` / `on_dismiss` callbacks (if any) still fire normally.
-    /// Any `WM_QUIT` encountered while pumping is re-posted to the thread's queue before returning.
-    pub fn popup(
+    fn present(
         &self,
-        pos: impl Into<Point>,
         items: &[MenuItem<Id>],
-        opts: ShowOptions,
-    ) -> Option<Id> {
-        if items.is_empty() {
-            return None;
-        }
+        anchor: MenuAnchor,
+        reply: Option<Reply<Id>>,
+    ) -> Result<()> {
+        let position = validate_items(items).and_then(|()| anchor.resolve());
+        let p = match position {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(reply) = reply {
+                    reply.send(Err(e.clone()));
+                }
+                return Err(e);
+            }
+        };
         let (lowered, ids) = lower_items(items);
-        let local_ids = ids.clone();
+        complete(&self.pending, Ok(None));
+        *self.pending.borrow_mut() = reply;
         *self.active_ids.borrow_mut() = ids;
+        let result = show_internal(
+            self.hwnd,
+            POINT { x: p.x, y: p.y },
+            lowered,
+            anchor,
+            self.style,
+        );
+        if let Err(e) = &result {
+            complete(&self.pending, Err(e.clone()));
+            cascade::close_root(self.hwnd, None);
+        }
+        result
+    }
 
-        let capture: Rc<RefCell<Option<Option<usize>>>> = Rc::new(RefCell::new(None));
-        with_menu_mut(self.hwnd, |m| {
-            m.popup_result = Some(Rc::clone(&capture));
-        });
-        let p = pos.into();
-        show_internal(self.hwnd, POINT { x: p.x, y: p.y }, lowered, opts);
-
+    /// Pump the calling Win32 thread until selection, dismissal or replacement.
+    /// Registered callbacks still run. A quit message is reposted to the outer loop.
+    pub fn show_blocking(
+        &self,
+        items: &[MenuItem<Id>],
+        anchor: impl Into<MenuAnchor>,
+    ) -> Result<Option<Id>> {
+        let (tx, mut rx) = channel::channel();
+        self.present(items, anchor.into(), Some(tx))?;
         let mut msg = MSG::default();
-        while self.is_visible() {
+        loop {
+            if let Some(outcome) = rx.try_recv() {
+                return outcome;
+            }
+            if !self.is_visible() {
+                return Err(unavailable());
+            }
             let ret = unsafe { GetMessageW(&mut msg, None, 0, 0).0 };
             if ret == 0 {
-                // Preserve WM_QUIT for the caller's outer message loop.
-                hide_cascade(self.hwnd, None);
+                self.hide();
                 unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-                break;
-            } else if ret < 0 {
-                hide_cascade(self.hwnd, None);
-                break;
+                return Ok(None);
+            }
+            if ret < 0 {
+                let error = windows_core::Error::from_thread();
+                cascade::close_root(self.hwnd, None);
+                return Err(Error::from_win(ErrorKind::MenuUnavailable, error));
             }
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
-        with_menu_mut(self.hwnd, |m| {
-            m.popup_result = None;
-        });
-
-        let slot = capture.borrow_mut().take().flatten()?;
-        local_ids.get(slot).cloned()
     }
 
-    /// Blocking modal popup anchored at the current cursor position.
-    pub fn popup_at_cursor(&self, items: &[MenuItem<Id>], opts: ShowOptions) -> Option<Id> {
-        let pos = cursor_position()?;
-        self.popup(pos, items, opts)
+    /// Await selection while the caller's UI loop keeps dispatching Win32 messages.
+    /// Dropping the future stops waiting and leaves the popup under caller control.
+    pub async fn show_async(
+        &self,
+        items: &[MenuItem<Id>],
+        anchor: impl Into<MenuAnchor>,
+    ) -> Result<Option<Id>> {
+        let (tx, mut rx) = channel::channel();
+        self.present(items, anchor.into(), Some(tx))?;
+        rx.recv().await.ok_or_else(unavailable)?
     }
 
     /// Hides the menu (and any open submenus). Fires `Dismissed` if the menu was visible.
@@ -409,6 +478,18 @@ impl<Id> Drop for ContextMenu<Id> {
 }
 
 impl MenuState {
+    fn prepare_with_recovery(&mut self, open_up: bool) -> Result<()> {
+        if self.prepare_frame(open_up).is_err() {
+            self.comp
+                .recover_device()
+                .map_err(|e| Error::from_win(ErrorKind::Graphics, e))?;
+            self.renderer.reset_device_resources();
+            self.prepare_frame(open_up)
+                .map_err(|e| Error::from_win(ErrorKind::Graphics, e))?;
+        }
+        Ok(())
+    }
+
     fn prepare_frame(&mut self, open_up: bool) -> windows_core::Result<()> {
         self.comp
             .ensure_surfaces(self.card_pw, self.card_ph, self.scale)?;
@@ -432,6 +513,7 @@ impl MenuState {
             self.high_contrast,
             self.transparency,
             open_up,
+            self.open_duration,
         )
     }
 

@@ -50,7 +50,6 @@ use windows::{
 use windows_core::{Interface, Result, h};
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
-const OPEN_DURATION_100NS: i64 = 2_500_000; // 250ms (`MenuPopupThemeTransition::s_OpenDuration`)
 const HOVER_IN_100NS: i64 = 600_000; // 60ms GPU hover fade-in
 const HOVER_OUT_100NS: i64 = 800_000; // 80ms GPU hover fade-out
 const CLOSED_RATIO: f32 = 0.5; // `MenuFlyout_Partial.cpp:259`
@@ -526,6 +525,7 @@ impl CompPipeline {
         high_contrast: bool,
         transparency: bool,
         open_up: bool,
+        duration: std::time::Duration,
     ) -> Result<()> {
         let palette = MenuPalette::for_mode(dark, high_contrast);
         let pad_x = pad.x as f32;
@@ -628,7 +628,7 @@ impl CompPipeline {
         self.border_brush.SetColor(palette.border)?;
 
         // A second show on a visible popup is a refresh, not a new entrance.
-        if self.root.IsVisible()? {
+        if duration.is_zero() || self.root.IsVisible()? {
             self.shadow_visual.StopAnimation(h!("Scale.Y"))?;
             self.shadow_visual.SetScale(Vector3 {
                 X: 1.0,
@@ -637,11 +637,11 @@ impl CompPipeline {
             })?;
             self.content_group.StopAnimation(h!("Offset.Y"))?;
             self.content_group.SetOffset(Vector3::default())?;
-            return Ok(());
+            return self.root.SetIsVisible(true);
         }
 
         let dur = TimeSpan {
-            Duration: OPEN_DURATION_100NS,
+            Duration: (duration.as_nanos() / 100).max(10_000) as i64,
         };
         let ease = self.compositor.CreateCubicBezierEasingFunction(
             Vector2 { X: 0.0, Y: 0.0 },

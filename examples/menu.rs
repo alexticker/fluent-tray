@@ -1,4 +1,4 @@
-use fluent_tray::menu::{ContextMenu, Menu, MenuItem, ShowOptions};
+use fluent_tray::menu::{ContextMenu, Menu, MenuAnchor, MenuItem};
 
 fn main() -> fluent_tray::Result<()> {
     let popup = ContextMenu::<String>::builder().build()?;
@@ -17,7 +17,7 @@ fn main() -> fluent_tray::Result<()> {
         ))
         .with_separator()
         .with(MenuItem::action("settings", "Settings").icon('\u{E713}'));
-    if let Some(id) = popup.popup_at_cursor(&items, ShowOptions::cursor()) {
+    if let Some(id) = popup.show_blocking(&items, MenuAnchor::cursor())? {
         println!("Selected {id}");
     }
     Ok(())

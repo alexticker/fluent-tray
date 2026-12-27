@@ -13,17 +13,17 @@
 //! # Ok::<(), fluent_tray::Error>(())
 //! ```
 
-mod events;
 mod host;
 mod icon;
 mod shell;
 
-pub use events::TrayReceiver;
+/// Single consumer supporting async, blocking and nonblocking reads.
+pub type TrayReceiver<Id = String> = crate::channel::Receiver<TrayEvent<Id>>;
 pub use icon::TrayIcon;
 
 use crate::{Error, ErrorKind, Point, Result};
 #[cfg(feature = "menu")]
-use crate::{Menu, Theme};
+use crate::{Menu, MenuStyle, Theme};
 use std::{
     sync::mpsc,
     thread::{self, JoinHandle},
@@ -36,14 +36,7 @@ fn win_error(error: windows_core::Error) -> Error {
     Error::from_win(ErrorKind::Tray, error)
 }
 
-/// Screen rectangle in physical pixels, including negative coordinates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
+pub use crate::Rect;
 
 /// Position captured at activation time, usable to place a framework-owned flyout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +63,16 @@ pub enum TrayEvent<Id = String> {
     ContextMenu(TrayAnchor),
     /// Explorer's popup-open notification.
     Hover(TrayAnchor),
-    /// Selected ID from an attached menu. Requires the menu feature to be emitted.
-    MenuAction(Id),
+    /// Events from an attached menu. Hover notifications are opt-in.
+    Menu(crate::MenuEvent<Id>),
     /// A background operation, such as restoring the icon, failed.
     Error(Error),
+}
+
+#[cfg(feature = "menu")]
+enum MenuSource<Id> {
+    Static(Menu<Id>),
+    Dynamic(Box<dyn FnMut() -> Menu<Id> + Send>),
 }
 
 /// Builder for one independently owned icon. Use `TrayBuilder::<MyId>::default()`
@@ -83,9 +82,11 @@ pub struct TrayBuilder<Id = String> {
     tooltip: String,
     visible: bool,
     #[cfg(feature = "menu")]
-    menu: Menu<Id>,
+    menu: MenuSource<Id>,
     #[cfg(feature = "menu")]
-    theme: Theme,
+    style: MenuStyle,
+    #[cfg(feature = "menu")]
+    hover_events: bool,
     #[cfg(feature = "menu")]
     primary_menu: bool,
     #[cfg(not(feature = "menu"))]
@@ -99,9 +100,11 @@ impl<Id> Default for TrayBuilder<Id> {
             tooltip: String::new(),
             visible: true,
             #[cfg(feature = "menu")]
-            menu: Menu::new(),
+            menu: MenuSource::Static(Menu::new()),
             #[cfg(feature = "menu")]
-            theme: Theme::System,
+            style: MenuStyle::default(),
+            #[cfg(feature = "menu")]
+            hover_events: false,
             #[cfg(feature = "menu")]
             primary_menu: false,
             #[cfg(not(feature = "menu"))]
@@ -125,12 +128,30 @@ impl<Id: Clone + Send + 'static> TrayBuilder<Id> {
     }
     #[cfg(feature = "menu")]
     pub fn menu(mut self, menu: Menu<Id>) -> Self {
-        self.menu = menu;
+        self.menu = MenuSource::Static(menu);
+        self
+    }
+    #[cfg(feature = "menu")]
+    /// Rebuild the menu on each activation on the tray thread. Read a fast state snapshot here.
+    /// Returning an empty menu skips display. The last menu or provider configured wins.
+    pub fn menu_provider(mut self, provider: impl FnMut() -> Menu<Id> + Send + 'static) -> Self {
+        self.menu = MenuSource::Dynamic(Box::new(provider));
+        self
+    }
+    #[cfg(feature = "menu")]
+    pub fn menu_style(mut self, style: MenuStyle) -> Self {
+        self.style = style;
+        self
+    }
+    #[cfg(feature = "menu")]
+    /// Forward menu item hover changes. Disabled by default to limit event traffic.
+    pub fn menu_hover_events(mut self, enabled: bool) -> Self {
+        self.hover_events = enabled;
         self
     }
     #[cfg(feature = "menu")]
     pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = theme;
+        self.style = self.style.theme(theme);
         self
     }
     /// Also open the attached menu on primary activation. Defaults to false.
@@ -187,14 +208,34 @@ impl<Id: Clone + Send + 'static> Tray<Id> {
     pub fn set_menu(&self, menu: Menu<Id>) -> Result<()> {
         self.update(move |host| {
             host.hide_menu();
-            host.items = menu;
+            host.items = MenuSource::Static(menu);
+            Ok(())
+        })
+    }
+    #[cfg(feature = "menu")]
+    /// Replace the current menu source and close any visible menu.
+    pub fn set_menu_provider(
+        &self,
+        provider: impl FnMut() -> Menu<Id> + Send + 'static,
+    ) -> Result<()> {
+        self.update(move |host| {
+            host.hide_menu();
+            host.items = MenuSource::Dynamic(Box::new(provider));
+            Ok(())
+        })
+    }
+    #[cfg(feature = "menu")]
+    /// Apply the full style on the next activation.
+    pub fn set_menu_style(&self, style: MenuStyle) -> Result<()> {
+        self.update(move |host| {
+            host.style = style;
             Ok(())
         })
     }
     #[cfg(feature = "menu")]
     pub fn set_theme(&self, theme: Theme) -> Result<()> {
         self.update(move |host| {
-            host.theme = theme;
+            host.style = host.style.theme(theme);
             Ok(())
         })
     }

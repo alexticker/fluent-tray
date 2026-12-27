@@ -69,3 +69,27 @@ fn fnv1a_64(width: u32, height: u32, bytes: &[u8]) -> u64 {
     }
     h
 }
+
+/// Screen rectangle in physical pixels, including negative coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Event from a standalone or tray-owned menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MenuEvent<Id = String> {
+    /// User activated an action, toggle, radio, or split primary item (menu has already closed).
+    Selected(Id),
+    /// Keyboard or pointer focus moved to an item (`None` when focus leaves all items or a
+    /// submenu header without an ID is hovered).
+    Hovered(Option<Id>),
+    /// Menu closed without activating an item (click outside, `Esc`, focus loss, or `hide()`).
+    Dismissed,
+    /// A queued presentation or submenu failed.
+    Error(crate::Error),
+}

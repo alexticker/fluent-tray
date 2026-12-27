@@ -312,6 +312,34 @@ pub fn place_menu_px(
     (x, y, open_up)
 }
 
+pub(super) fn place_rect_menu_px(
+    rect: crate::Rect,
+    size: (i32, i32),
+    mon: (i32, i32, i32, i32),
+    margin: i32,
+) -> (i32, i32, bool) {
+    let (w, h) = size;
+    let (l, t, r, b) = mon;
+    let x = if rect.left.saturating_add(w) <= r - margin {
+        rect.left
+    } else {
+        rect.right.saturating_sub(w)
+    };
+    let above = rect.top.saturating_sub(t + margin);
+    let below = (b - margin).saturating_sub(rect.bottom);
+    let up = above >= h || (below < h && above >= below);
+    let y = if up {
+        rect.top.saturating_sub(h)
+    } else {
+        rect.bottom
+    };
+    (
+        x.clamp(l + margin, (r - margin - w).max(l + margin)),
+        y.clamp(t + margin, (b - margin - h).max(t + margin)),
+        up,
+    )
+}
+
 /// Anchors a cascading submenu card next to its parent row (overlapping by `overlap_px` per
 /// WinUI 3 `CascadingMenuHelper::m_subMenuOverlapPixels = 4 DIP`). Prefers opening to the right
 /// in LTR (`rtl = false`) or to the left in RTL (`rtl = true`), flipping automatically on monitor
@@ -358,6 +386,31 @@ pub fn place_submenu_px(
 mod tests {
     use super::*;
     use crate::menu::{Menu, MenuItem, lower_items};
+
+    #[test]
+    fn rect_anchor_flips_and_aligns_to_the_control_on_negative_monitors() {
+        let rect = crate::Rect {
+            left: -100,
+            top: 500,
+            right: -60,
+            bottom: 540,
+        };
+        let display = (-1920, 0, 0, 1080);
+        assert_eq!(
+            place_rect_menu_px(rect, (240, 300), display, 12),
+            (-300, 200, true)
+        );
+        let top = crate::Rect {
+            left: -1800,
+            top: 10,
+            right: -1600,
+            bottom: 50,
+        };
+        assert_eq!(
+            place_rect_menu_px(top, (240, 300), display, 12),
+            (-1800, 50, false)
+        );
+    }
 
     #[test]
     fn layout_matches_official_winui3_narrow_and_comfortable_tokens() {

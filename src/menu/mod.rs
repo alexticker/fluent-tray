@@ -1,8 +1,8 @@
 //! Standalone context menus for an existing Win32 loop or a dedicated thread.
 //!
-//! # Example (Typed Action Enum + Blocking `popup_at_cursor`)
+//! # Example (Typed Action Enum + Blocking Selection)
 //! ```no_run
-//! use fluent_tray::{ContextMenu, Density, Menu, MenuItem, ShowOptions, SvgIcon, Theme};
+//! use fluent_tray::menu::{ContextMenu, Menu, MenuItem, MenuAnchor, SvgIcon};
 //!
 //! #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 //! enum Action {
@@ -50,10 +50,7 @@
 //!         ),
 //!     );
 //!
-//! if let Some(action) = menu.popup_at_cursor(
-//!     &items,
-//!     ShowOptions::taskbar().theme(Theme::System).density(Density::Compact),
-//! ) {
+//! if let Some(action) = menu.show_blocking(&items, MenuAnchor::cursor())? {
 //!     println!("selected: {action:?}");
 //! }
 //! # Ok::<(), fluent_tray::Error>(())
@@ -61,13 +58,12 @@
 //!
 //! # Example (Thread-Safe `ThreadedMenu` from Any Thread)
 //! ```no_run
-//! use fluent_tray::{Menu, MenuItem, ShowOptions, ThreadedMenu};
+//! use fluent_tray::menu::{Menu, MenuAnchor, ThreadedMenu};
 //!
-//! let menu = ThreadedMenu::spawn(|id: String| println!("clicked: {id}"))?;
-//! let items = Menu::new()
-//!     .with(MenuItem::action("settings", "Settings").icon('\u{E713}'))
-//!     .with(MenuItem::action("exit", "Exit").icon('\u{E7E8}'));
-//! menu.show_at_cursor(&items, ShowOptions::overflow_tray());
+//! let menu = ThreadedMenu::<String>::spawn(|_| {})?;
+//! let items = Menu::new().action("settings", "Settings").action("exit", "Exit");
+//! let selected = menu.show_blocking(&items, MenuAnchor::cursor())?;
+//! println!("Selection: {selected:?}");
 //! # Ok::<(), fluent_tray::Error>(())
 //! ```
 
@@ -80,30 +76,18 @@ mod render;
 mod theme;
 mod uia;
 
-pub use crate::{Point, RgbaIcon};
+pub use crate::{MenuEvent, Point, Rect, RgbaIcon};
 pub use icon::{MenuIcon, SvgFillRule, SvgIcon};
 pub use items::{ActionItem, CheckState, Menu, MenuItem, SplitItem, SubmenuItem};
 use items::{InternalItem, lower_items};
 pub use layout::{place_menu_px, place_submenu_px, place_taskbar_menu_px};
-pub use options::{Density, FlowDirection, Placement, ShowOptions, Theme};
+use options::Placement;
+pub use options::{Background, Density, FlowDirection, MenuAnchor, MenuStyle, Theme};
 pub use popup::{ContextMenu, ContextMenuBuilder, ThreadedMenu};
 
 /// Returns the current cursor position in physical screen pixels.
 pub fn cursor_position() -> Option<Point> {
     theme::cursor_position()
-}
-
-/// Unified event emitted by [`ContextMenu`] and [`ThreadedMenu`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum MenuEvent<Id = String> {
-    /// User activated an action, toggle, radio, or split primary item (menu has already closed).
-    Selected(Id),
-    /// Keyboard or pointer focus moved to an item (`None` when focus leaves all items or a
-    /// submenu header without an ID is hovered).
-    Hovered(Option<Id>),
-    /// Menu closed without activating an item (click outside, `Esc`, focus loss, or `hide()`).
-    Dismissed,
 }
 
 #[cfg(test)]
@@ -122,7 +106,8 @@ mod tests {
         assert_send_sync::<Placement>();
         assert_send_sync::<Density>();
         assert_send_sync::<FlowDirection>();
-        assert_send_sync::<ShowOptions>();
+        assert_send_sync::<MenuStyle>();
+        assert_send_sync::<MenuAnchor>();
         assert_send_sync::<SvgFillRule>();
         assert_send_sync::<SvgIcon>();
         assert_send_sync::<RgbaIcon>();

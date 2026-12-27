@@ -6,31 +6,35 @@ pub(super) fn show_internal(
     hwnd: HWND,
     cursor: POINT,
     items: Vec<InternalItem>,
-    opts: ShowOptions,
-) {
+    anchor: MenuAnchor,
+    style: MenuStyle,
+) -> Result<()> {
     close_child_cascade(hwnd);
 
     let plan = with_menu_mut(hwnd, |m| {
         let high_contrast = system_high_contrast();
-        let dark = match opts.theme_value() {
+        let dark = match style.theme {
             Theme::Dark => true,
             Theme::Light => false,
             Theme::System => system_dark(),
         };
         let transparency = supports_host_backdrop()
-            && opts
-                .transparency_override()
-                .unwrap_or_else(system_transparency_enabled)
+            && match style.background {
+                Background::System => system_transparency_enabled(),
+                Background::Solid => false,
+                Background::Acrylic => true,
+            }
             && !high_contrast;
-        let rtl = match opts.flow_direction_value() {
+        let rtl = match style.flow_direction {
             FlowDirection::LeftToRight => false,
             FlowDirection::RightToLeft => true,
             FlowDirection::System => system_rtl(),
         };
-        let density = opts.density_value();
-        let max_width = opts.max_width_dip();
-        let passive = opts.is_passive();
+        let density = style.density;
+        let max_width = style.max_width;
+        let passive = anchor.passive;
 
+        m.open_duration = style.open_duration;
         m.dark = dark;
         m.high_contrast = high_contrast;
         m.transparency = transparency;
@@ -52,9 +56,9 @@ pub(super) fn show_internal(
         let (mon, work, scale) = monitor_metrics_at(cursor);
         let pad = ShadowPadding::for_scale(scale);
         let margin = (12.0 * scale).round() as i32;
-        let avail_h_px = match opts.placement_value() {
+        let avail_h_px = match anchor.placement {
             Placement::Taskbar => (work.3 - work.1 - margin * 2).max(120),
-            Placement::Cursor => (mon.3 - mon.1 - margin * 2).max(120),
+            Placement::Cursor | Placement::Rect(_) => (mon.3 - mon.1 - margin * 2).max(120),
         };
         let content_ph = (layout.dip_h * scale).round() as i32;
         let card_pw = (dip_w * scale).round() as i32;
@@ -78,10 +82,11 @@ pub(super) fn show_internal(
         m.tracking = false;
         set_selection(false);
 
-        let (card_x, card_y, open_up) = match opts.placement_value() {
+        let (card_x, card_y, open_up) = match anchor.placement {
             Placement::Cursor => {
                 place_menu_px((cursor.x, cursor.y), (card_pw, card_ph), mon, margin)
             }
+            Placement::Rect(rect) => place_rect_menu_px(rect, (card_pw, card_ph), mon, margin),
             Placement::Taskbar => {
                 place_taskbar_menu_px((cursor.x, cursor.y), (card_pw, card_ph), mon, work, margin)
             }
@@ -95,12 +100,8 @@ pub(super) fn show_internal(
         m.card_ph = card_ph;
         m.visible = true;
 
-        if m.prepare_frame(open_up).is_err() && m.comp.recover_device().is_ok() {
-            m.renderer.reset_device_resources();
-            let _ = m.prepare_frame(open_up);
-        }
-
-        (
+        m.prepare_with_recovery(open_up)?;
+        Ok((
             m.hwnd,
             passive,
             pad.as_tuple(),
@@ -109,58 +110,60 @@ pub(super) fn show_internal(
             card_pw + pad.x * 2,
             card_ph + pad.top + pad.bottom,
             m.hooks.take(),
-        )
-    });
+        ))
+    })
+    .ok_or_else(unavailable)??;
 
-    if let Some((hwnd, passive, pad, win_x, win_y, win_w, win_h, old_hooks)) = plan {
-        drop(old_hooks);
-        cancel_timers(hwnd);
-        set_noactivate(hwnd, passive);
-        let mut need_hooks = passive;
-        unsafe {
-            if !passive {
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
-            }
-            let swp_flags = if passive {
-                SWP_SHOWWINDOW | SWP_NOACTIVATE
-            } else {
-                SWP_SHOWWINDOW
-            };
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                win_x,
-                win_y,
-                win_w,
-                win_h,
-                swp_flags,
-            );
-            let _ = ShowWindow(hwnd, if passive { SW_SHOWNOACTIVATE } else { SW_SHOW });
-            if !passive {
-                let _ = SetForegroundWindow(hwnd);
-                if GetForegroundWindow() != hwnd {
-                    need_hooks = true;
-                }
-            }
-            NotifyWinEvent(
-                EVENT_SYSTEM_MENUPOPUPSTART,
-                hwnd,
-                OBJID_WINDOW.0,
-                CHILDID_SELF as i32,
-            );
+    let (hwnd, passive, pad, win_x, win_y, win_w, win_h, old_hooks) = plan;
+    drop(old_hooks);
+    cancel_timers(hwnd);
+    set_noactivate(hwnd, passive);
+    let mut need_hooks = passive;
+    unsafe {
+        if !passive {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
-        publish_uia(hwnd);
-        if need_hooks {
-            let hooks = ActiveHooks::install(hwnd, pad);
-            with_menu_mut(hwnd, |m| {
-                if m.visible {
-                    m.hooks = Some(hooks);
-                } else {
-                    drop(hooks);
-                }
-            });
+        let swp_flags = if passive {
+            SWP_SHOWWINDOW | SWP_NOACTIVATE
+        } else {
+            SWP_SHOWWINDOW
+        };
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            swp_flags,
+        )
+        .map_err(|e| Error::from_win(ErrorKind::MenuUnavailable, e))?;
+        let _ = ShowWindow(hwnd, if passive { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if !passive {
+            let _ = SetForegroundWindow(hwnd);
+            if GetForegroundWindow() != hwnd {
+                need_hooks = true;
+            }
         }
+        NotifyWinEvent(
+            EVENT_SYSTEM_MENUPOPUPSTART,
+            hwnd,
+            OBJID_WINDOW.0,
+            CHILDID_SELF as i32,
+        );
     }
+    publish_uia(hwnd);
+    if need_hooks {
+        let hooks = ActiveHooks::install(hwnd, pad);
+        with_menu_mut(hwnd, |m| {
+            if m.visible {
+                m.hooks = Some(hooks);
+            } else {
+                drop(hooks);
+            }
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn create_menu_window(
@@ -294,7 +297,7 @@ fn create_state(
         visible: false,
         hooks: None,
         on_event,
-        popup_result: None,
+        open_duration: MenuStyle::default().open_duration,
     })
 }
 

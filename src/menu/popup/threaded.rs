@@ -21,16 +21,11 @@ thread_local! {
 
 enum ThreadedCmd<Id> {
     Show {
-        pos: Option<Point>,
+        anchor: MenuAnchor,
         items: Vec<MenuItem<Id>>,
-        opts: ShowOptions,
+        reply: Option<Reply<Id>>,
     },
-    Popup {
-        pos: Option<Point>,
-        items: Vec<MenuItem<Id>>,
-        opts: ShowOptions,
-        reply: mpsc::Sender<Option<Id>>,
-    },
+    Style(MenuStyle),
     Hide,
     Shutdown,
 }
@@ -50,7 +45,6 @@ pub struct ThreadedMenu<Id = String> {
 struct ThreadExitGuard<Id> {
     alive: Arc<AtomicBool>,
     queue: Arc<Mutex<Vec<ThreadedCmd<Id>>>>,
-    pending_reply: Rc<RefCell<Option<mpsc::Sender<Option<Id>>>>>,
     host: HWND,
 }
 
@@ -58,15 +52,11 @@ impl<Id> Drop for ThreadExitGuard<Id> {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
         THREADED_CMD_HANDLER.with(|slot| *slot.borrow_mut() = None);
-        if let Some(reply) = self.pending_reply.borrow_mut().take() {
-            let _ = reply.send(None);
-        }
+        // Dropping queued senders wakes callers with a closed channel.
         if let Ok(mut q) = self.queue.lock() {
-            for cmd in q.drain(..) {
-                if let ThreadedCmd::Popup { reply, .. } = cmd {
-                    let _ = reply.send(None);
-                }
-            }
+            let queued = std::mem::take(&mut *q);
+            drop(q);
+            drop(queued);
         }
         let _ = unsafe { DestroyWindow(self.host) };
     }
@@ -84,7 +74,7 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
     }
 
     /// Spawns a dedicated STA UI thread hosting a [`ContextMenu`] and delivers all [`MenuEvent`]s
-    /// (`Selected`, `Hovered`, `Dismissed`) to `on_event`.
+    /// including queued display errors to `on_event`.
     pub fn spawn_with_events(on_event: impl Fn(MenuEvent<Id>) + Send + 'static) -> Result<Self> {
         let queue: Arc<Mutex<Vec<ThreadedCmd<Id>>>> = Arc::new(Mutex::new(Vec::new()));
         let alive = Arc::new(AtomicBool::new(true));
@@ -99,36 +89,19 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
                     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
                 };
 
-                let pending_reply: Rc<RefCell<Option<mpsc::Sender<Option<Id>>>>> =
-                    Rc::new(RefCell::new(None));
-                let reply_cb = Rc::clone(&pending_reply);
-
+                let on_event = Rc::new(on_event);
+                let callback = on_event.clone();
                 let res: Result<(HWND, ContextMenu<Id>)> = (|| {
                     ensure_com_sta()?;
                     let host = create_threaded_host_window()?;
                     let menu = ContextMenu::<Id>::builder()
                         .owner_hwnd(host.0 as isize)
-                        .on_event(move |ev| {
-                            match &ev {
-                                MenuEvent::Selected(id) => {
-                                    if let Some(reply) = reply_cb.borrow_mut().take() {
-                                        let _ = reply.send(Some(id.clone()));
-                                    }
-                                }
-                                MenuEvent::Dismissed => {
-                                    if let Some(reply) = reply_cb.borrow_mut().take() {
-                                        let _ = reply.send(None);
-                                    }
-                                }
-                                _ => {}
-                            }
-                            on_event(ev);
-                        })
+                        .on_event(move |ev| callback(ev))
                         .build()?;
                     Ok((host, menu))
                 })();
 
-                let (host, menu) = match res {
+                let (host, mut menu) = match res {
                     Ok(pair) => {
                         let _ = tx.send(Ok(pair.0.0 as isize));
                         pair
@@ -143,12 +116,10 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
                 let _exit_guard = ThreadExitGuard {
                     alive: Arc::clone(&alive_bg),
                     queue: Arc::clone(&queue_bg),
-                    pending_reply: Rc::clone(&pending_reply),
                     host,
                 };
 
                 let handler_queue = Arc::clone(&queue_bg);
-                let handler_reply = Rc::clone(&pending_reply);
                 THREADED_CMD_HANDLER.with(|slot| {
                     *slot.borrow_mut() = Some(Box::new(move || {
                         let cmds: Vec<ThreadedCmd<Id>> = handler_queue
@@ -157,45 +128,22 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
                             .unwrap_or_default();
                         for cmd in cmds {
                             match cmd {
-                                ThreadedCmd::Show { pos, items, opts } => {
-                                    if let Some(old) = handler_reply.borrow_mut().take() {
-                                        let _ = old.send(None);
-                                    }
-                                    if let Some(p) = pos {
-                                        menu.show(p, &items, opts);
-                                    } else {
-                                        menu.show_at_cursor(&items, opts);
-                                    }
-                                }
-                                ThreadedCmd::Popup {
-                                    pos,
+                                ThreadedCmd::Show {
+                                    anchor,
                                     items,
-                                    opts,
                                     reply,
                                 } => {
-                                    if let Some(old) = handler_reply.borrow_mut().replace(reply) {
-                                        let _ = old.send(None);
-                                    }
-                                    let resolved = pos.or_else(cursor_position);
-                                    if items.is_empty() || resolved.is_none() {
-                                        if let Some(r) = handler_reply.borrow_mut().take() {
-                                            let _ = r.send(None);
-                                        }
-                                    } else if let Some(p) = resolved {
-                                        menu.show(p, &items, opts);
-                                        if !menu.is_visible()
-                                            && let Some(r) = handler_reply.borrow_mut().take()
-                                        {
-                                            let _ = r.send(None);
-                                        }
+                                    let notify = reply.is_none();
+                                    if let Err(error) = menu.present(&items, anchor, reply)
+                                        && notify
+                                    {
+                                        on_event(MenuEvent::Error(error));
                                     }
                                 }
+                                ThreadedCmd::Style(style) => menu.set_style(style),
                                 ThreadedCmd::Hide => menu.hide(),
                                 ThreadedCmd::Shutdown => {
                                     menu.hide();
-                                    if let Some(old) = handler_reply.borrow_mut().take() {
-                                        let _ = old.send(None);
-                                    }
                                     unsafe { PostQuitMessage(0) };
                                 }
                             }
@@ -236,67 +184,62 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
         }
     }
 
-    /// Shows `items` anchored at `pos` (`(x, y)` or [`Point`]) from any thread.
-    pub fn show(&self, pos: impl Into<Point>, items: &[MenuItem<Id>], opts: ShowOptions) {
-        let _ = self.enqueue(ThreadedCmd::Show {
-            pos: Some(pos.into()),
-            items: items.to_vec(),
-            opts,
-        });
+    /// Queue a presentation. Later display failures go to the event callback.
+    pub fn show(&self, items: &[MenuItem<Id>], anchor: impl Into<MenuAnchor>) -> Result<()> {
+        self.submit(items, anchor.into(), None)
     }
 
-    /// Shows `items` at the current cursor position from any thread.
-    pub fn show_at_cursor(&self, items: &[MenuItem<Id>], opts: ShowOptions) {
-        let _ = self.enqueue(ThreadedCmd::Show {
-            pos: None,
-            items: items.to_vec(),
-            opts,
-        });
-    }
-
-    /// Shows `items` and blocks the calling thread until the user selects an item or dismisses
-    /// the menu, returning `Option<Id>`. Returns `None` from a callback on this menu.
-    pub fn popup(
+    fn submit(
         &self,
-        pos: impl Into<Point>,
         items: &[MenuItem<Id>],
-        opts: ShowOptions,
-    ) -> Option<Id> {
-        if items.is_empty() || self.on_ui_thread() {
-            return None;
-        }
-        let (tx, rx) = mpsc::channel();
-        if !self.enqueue(ThreadedCmd::Popup {
-            pos: Some(pos.into()),
+        anchor: MenuAnchor,
+        reply: Option<Reply<Id>>,
+    ) -> Result<()> {
+        validate_items(items)?;
+        self.enqueue(ThreadedCmd::Show {
+            anchor,
             items: items.to_vec(),
-            opts,
-            reply: tx,
-        }) {
-            return None;
-        }
-        rx.recv().ok().flatten()
+            reply,
+        })
     }
 
-    /// Blocking popup at the cursor. Returns `None` on this menu UI thread.
-    pub fn popup_at_cursor(&self, items: &[MenuItem<Id>], opts: ShowOptions) -> Option<Id> {
-        if items.is_empty() || self.on_ui_thread() {
-            return None;
+    /// Wait for selection or dismissal. Calling from this menu's UI thread returns an error.
+    pub fn show_blocking(
+        &self,
+        items: &[MenuItem<Id>],
+        anchor: impl Into<MenuAnchor>,
+    ) -> Result<Option<Id>> {
+        if self.on_ui_thread() {
+            return Err(Error::custom(
+                ErrorKind::InvalidInput,
+                "Cannot block the menu's own UI thread",
+            ));
         }
-        let (tx, rx) = mpsc::channel();
-        if !self.enqueue(ThreadedCmd::Popup {
-            pos: None,
-            items: items.to_vec(),
-            opts,
-            reply: tx,
-        }) {
-            return None;
-        }
-        rx.recv().ok().flatten()
+        let (tx, mut rx) = channel::channel();
+        self.submit(items, anchor.into(), Some(tx))?;
+        rx.recv_blocking().ok_or_else(unavailable)?
     }
 
-    /// Hides the menu (and any open submenus) from any thread.
-    pub fn hide(&self) {
-        let _ = self.enqueue(ThreadedCmd::Hide);
+    /// Await the selection without blocking the executor. A replacement resolves to `Ok(None)`.
+    /// Dropping the future stops waiting but does not dismiss the menu.
+    pub async fn show_async(
+        &self,
+        items: &[MenuItem<Id>],
+        anchor: impl Into<MenuAnchor>,
+    ) -> Result<Option<Id>> {
+        let (tx, mut rx) = channel::channel();
+        self.submit(items, anchor.into(), Some(tx))?;
+        rx.recv().await.ok_or_else(unavailable)?
+    }
+
+    /// Queue an appearance change for subsequent presentations.
+    pub fn set_style(&self, style: MenuStyle) -> Result<()> {
+        self.enqueue(ThreadedCmd::Style(style))
+    }
+
+    /// Queue dismissal of the menu and its submenus.
+    pub fn hide(&self) -> Result<()> {
+        self.enqueue(ThreadedCmd::Hide)
     }
 
     fn on_ui_thread(&self) -> bool {
@@ -305,19 +248,13 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
             .is_some_and(|t| t.thread().id() == std::thread::current().id())
     }
 
-    fn enqueue(&self, cmd: ThreadedCmd<Id>) -> bool {
+    fn enqueue(&self, cmd: ThreadedCmd<Id>) -> Result<()> {
+        let mut q = self.queue.lock().map_err(|_| unavailable())?;
         if !self.alive.load(Ordering::Acquire) {
-            return false;
+            return Err(unavailable());
         }
-        if let Ok(mut q) = self.queue.lock() {
-            if !self.alive.load(Ordering::Acquire) {
-                return false;
-            }
-            q.push(cmd);
-        } else {
-            return false;
-        }
-        let posted = unsafe {
+        // Hold the lock through posting so only this command can fail.
+        unsafe {
             PostMessageW(
                 Some(HWND(self.host_hwnd as *mut _)),
                 WM_THREADED_CMD,
@@ -325,14 +262,9 @@ impl<Id: Clone + Send + 'static> ThreadedMenu<Id> {
                 LPARAM(0),
             )
         }
-        .is_ok();
-        if !posted {
-            if let Ok(mut q) = self.queue.lock() {
-                q.clear();
-            }
-            return false;
-        }
-        true
+        .map_err(|e| Error::from_win(ErrorKind::MenuUnavailable, e))?;
+        q.push(cmd);
+        Ok(())
     }
 }
 
