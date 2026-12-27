@@ -1,0 +1,60 @@
+name: Publish to crates.io
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Dry run only. Optional tag to check against Cargo.toml (e.g. v0.1.0)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check tag against package version
+        shell: pwsh
+        env:
+          PREVIEW_TAG: ${{ inputs.tag }}
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to read Cargo metadata' }
+          $crate = @($metadata.packages | Where-Object name -CEQ 'fluent-tray')
+          if ($crate.Count -ne 1) { throw 'Expected a single fluent-tray package' }
+          $expected = "v$($crate[0].version)"
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push') { $env:GITHUB_REF_NAME } else { $env:PREVIEW_TAG }
+          if ($tag -and $tag -cne $expected) { throw "Tag '$tag' must match '$expected' from Cargo.toml" }
+          Write-Host "Checking fluent-tray $expected"
+      - name: Verify the packaged crate without uploading
+        run: cargo publish --locked --registry crates-io --dry-run
+
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  publish:
+    needs: [preflight, windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    environment: crates-io
+    concurrency: crates-io-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish fluent-tray
+        shell: pwsh
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if (!$env:CARGO_REGISTRY_TOKEN) { throw 'Set CARGO_REGISTRY_TOKEN in the crates-io environment' }
+          cargo publish --locked --registry crates-io
