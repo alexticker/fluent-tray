@@ -1,102 +1,125 @@
 # fluent-tray
 
-Native Windows 11 WinUI 3 `DesktopAcrylic` context menu (`MenuFlyout`) for Rust system tray and Win32 applications — zero WebView, zero XAML Islands, zero `windows` crate leakage in the public API.
+Windows notification area icons and standalone Fluent-style context menus for Rust.
+Use the icon and menu together, or let your application own either side.
+The public API uses Rust types and physical screen coordinates. No direct dependency
+on Windows bindings, NSH or an async runtime is required in your application.
 
-## Highlights
+## Try it on Windows
 
-- **Zero `windows` crate dependency for callers**: public API uses plain Rust types (`Point` / `(i32, i32)`, `isize` owner HWNDs, `Error` + `ErrorKind`, `RgbaIcon`), auto-initializes COM STA on the thread, offers `show_at_cursor` + `cursor_position()`, and supports `winit`/`tao`/`tauri`/`egui` via the optional `raw-window-handle` feature.
-- **Event-driven & blocking modes, single-threaded & `Send + Sync`**:
-  - `ContextMenu<Id>`: for apps with an existing Win32 message loop (`show` / `on_event`, or modal `popup` / `popup_at_cursor -> Option<Id>`).
-  - `ThreadedMenu<Id>` (`Send + Sync`): built-in lightweight STA message-pump thread, callable from any thread (`tokio`, `tray-icon`, `global-hotkey`, CLI tools) with both `show` and blocking `popup`.
-- **Pixel-verified native WinUI 3 `MenuFlyout` parity**:
-  - Real-time Windows 11 `DesktopAcrylic` (`HostBackdropBrush`), official `ThemeShadow`, 1px vector hairline border (`InnerBorderEdge`), 120fps GPU `MenuPopupThemeTransition`, and jitter-free GPU hover/press pills.
-  - Automatic OS & accessibility fallbacks: Light/Dark mode, accent color, **Transparency effects** (`EnableTransparency == 0`), **High Contrast** (`GetSysColor`), **Windows 10** (`build < 22000`) solid `FallbackColor`, **Right-to-Left** (`FlowDirection`), and native **Windows UI Automation** (`IRawElementProviderFragmentRoot`, `Invoke`, `Toggle`, `SelectionItem`, `ExpandCollapse`, `ScrollItem`).
-  - Complete native controls: `MenuItem::action`, `MenuItem::toggle` (`\u{E73E}`), `MenuItem::radio` (`\u{E915}`) + `Menu::with_radio_group`, cascading `MenuItem::submenu` (`\u{E974}` / `\u{E973}`), `MenuItem::split` (`SplitMenuFlyoutItem`), `MenuItem::separator`, dual `Density` (`Compact` 28 DIP / `Comfortable` 36 DIP), and automatic vertical `ScrollViewer` scrolling.
-  - Unified `.icon(...)` accepting `Segoe Fluent Icons` glyphs (`'\u{E713}'`), custom Direct2D `SvgIcon` paths (`fill`, `stroke`, `even_odd`, `viewbox`), and full-color `RgbaIcon` bitmaps.
+Use Rust 1.88 or newer with the MSVC toolchain. From the repository root, run one of these examples.
 
-## Quick Start (`ThreadedMenu`, Callable from Any Thread)
+| Command | Behavior |
+| --- | --- |
+| `cargo run --example tray` | Left-click the colored dot to toggle it. Right-click for a check mark and Exit. |
+| `cargo run --example icon --no-default-features --features tray` | Run an icon without the menu renderer. Click to exit. |
+| `cargo run --example menu --no-default-features --features menu` | Open a standalone menu at the cursor. Escape dismisses it. |
 
-```rust
-use fluent_tray::{Menu, MenuItem, ShowOptions, ThreadedMenu};
+## Add a dependency
 
-let menu = ThreadedMenu::spawn(|id: String| println!("Clicked: {id}"))?;
-let items = Menu::new()
-    .with(MenuItem::action("settings", "Settings").icon('\u{E713}'))
-    .with(MenuItem::action("exit", "Exit").icon('\u{E7E8}'));
+Until the first crates.io release, use a local checkout or the Git repository with a GitHub account that has access.
 
-menu.show_at_cursor(&items, ShowOptions::overflow_tray());
+```toml
+[dependencies]
+fluent-tray = { git = "https://github.com/alexticker/fluent-tray.git" }
 ```
 
-## Quick Start (Typed Enum + Blocking `popup_at_cursor`)
+Both `tray` and `menu` are enabled by default. To use one independently, set
+`default-features = false` and specify `features = ["tray"]` or `features = ["menu"]`.
+The optional `raw-window-handle` feature enables `menu` and `ContextMenuBuilder::owner_window`
+for windows implementing `HasWindowHandle` 0.6.
+
+## Manage a tray icon
 
 ```rust
-use fluent_tray::{ContextMenu, Density, FlowDirection, Menu, MenuItem, ShowOptions, SvgIcon, Theme};
+use fluent_tray::{Menu, MenuItem, Tray, TrayEvent};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Open,
-    AutoStart,
-    ShareDefault,
-    ShareCopyLink,
-    ThemeSystem,
-    ThemeLight,
-    ThemeDark,
-    Exit,
-}
+fn main() -> fluent_tray::Result<()> {
+    let menu = Menu::new().with(MenuItem::action("exit", "Exit"));
+    let (tray, mut events) = Tray::builder()
+        .tooltip("Demo")
+        .menu(menu)
+        .build()?;
 
-let menu = ContextMenu::<Action>::builder().build()?;
-let items = Menu::new()
-    .with(MenuItem::action(Action::Open, "Open").icon('\u{E706}').shortcut("Ctrl+O"))
-    .with_separator()
-    .with(MenuItem::toggle(Action::AutoStart, "Launch at startup", true).icon('\u{E713}'))
-    .with(
-        MenuItem::split(
-            Action::ShareDefault,
-            "Share",
-            Menu::new().with(MenuItem::action(Action::ShareCopyLink, "Copy link")),
-        )
-        .icon('\u{E72D}'),
-    )
-    .with(
-        MenuItem::submenu(
-            "Theme",
-            Menu::new().with_radio_group(
-                [
-                    (Action::ThemeSystem, "System"),
-                    (Action::ThemeLight, "Light"),
-                    (Action::ThemeDark, "Dark"),
-                ],
-                &Action::ThemeSystem,
-            ),
-        )
-        .icon('\u{E790}'),
-    )
-    .with_separator()
-    .with(
-        MenuItem::action(Action::Exit, "Exit")
-            .icon(SvgIcon::stroke("M12 2v10M6.4 6.6a8 8 0 1 0 11.2 0", 1.75).viewbox(24.0)),
-    );
-
-if let Some(action) = menu.popup_at_cursor(
-    &items,
-    ShowOptions::taskbar()
-        .theme(Theme::System)
-        .density(Density::Compact)
-        .flow_direction(FlowDirection::LeftToRight),
-) {
-    println!("Selected: {action:?}");
+    while let Some(event) = events.recv_blocking() {
+        match event {
+            TrayEvent::Click(anchor) => println!("{:?}", anchor.position),
+            TrayEvent::MenuAction(id) if id == "exit" => break,
+            TrayEvent::Error(err) => eprintln!("{err}"),
+            _ => {}
+        }
+    }
+    drop(tray);
+    Ok(())
 }
 ```
 
-## Cargo Features
+Each tray owns a hidden top-level window and a dedicated Windows thread.
+Keep the handle alive while the icon is in use. Dropping it removes the icon,
+stops its thread and closes its event stream. Multiple icons can coexist.
 
-- `raw-window-handle`: enables `ContextMenuBuilder::owner_window(&window)` for `winit`, `tao`, `tauri`, `egui`, etc.
+- Use `TrayBuilder::<Action>::default()` for typed IDs. A right-click opens the attached menu.
+  Add `.menu_on_click(true)` to also open it on primary activation.
+- Update state with `set_icon`, `set_tooltip`, `set_visible`, `set_menu` and `set_theme`.
+  These calls wait for the owner thread and return errors to the caller.
+- Use `TrayIcon::from_rgba` for dynamic images, or `Resource` and `AdaptiveResource` for
+  executable icon resources. The adaptive variant follows the taskbar's light or dark setting.
+- Explorer must be running for initial registration. The tray listens for `TaskbarCreated`
+  and retries restoration after Explorer restarts.
+- `Click`, `MiddleClick`, `ContextMenu` and `Hover` carry a `TrayAnchor`. It includes
+  the position, optional icon and monitor bounds, work area, DPI and an overflow-panel hint.
+  Convert physical pixels to your framework's local coordinates using the target monitor's origin and scale.
 
-## Keyboard Shortcuts
+## Integrate with NSH or another UI loop
 
-- `Up` / `Down`: move selection across enabled items (auto-scrolls into view)
-- `Home` / `End`: jump to first / last enabled item
-- `Right` (`Left` in RTL): open submenu / split submenu and focus its first item
-- `Left` (`Right` in RTL) / `Esc`: close deepest open submenu, or dismiss root menu
-- `Enter` / `Space`: activate leaf or split primary item, or open submenu
-- `A`–`Z` / `0`–`9`: jump to next enabled item starting with that character
+If the framework already owns the tray, enable only `menu` and open a popup from
+the framework's context-menu handler. Map your actions to menu IDs in the application.
+For a thread running a Win32 message loop in a COM STA, keep a `ContextMenu` alive
+and call `show` for nonblocking display. `popup` pumps a nested loop until dismissal.
+
+```rust
+use fluent_tray::menu::{ContextMenu, Menu, MenuItem, ShowOptions};
+
+fn choose(x: i32, y: i32) -> fluent_tray::Result<Option<String>> {
+    let popup = ContextMenu::<String>::builder().build()?;
+    let items = Menu::new().with(MenuItem::action("open", "Open"));
+    Ok(popup.popup((x, y), &items, ShowOptions::cursor()))
+}
+```
+
+For an MTA thread or a process without its own Win32 loop, use `ThreadedMenu::spawn`.
+Its callbacks execute on the menu thread. Calling a blocking popup on that same
+menu inside a callback returns `None` to prevent deadlock. Use `show` to queue another popup.
+
+If this crate owns the icon, move the receiver into an async UI task and use
+`while let Some(event) = events.recv().await` to update framework state on the UI thread.
+Keep the tray handle in application state. Leave the menu detached to handle
+`TrayEvent::ContextMenu` with your own renderer.
+
+## Rendering and input
+
+The popup is drawn with Windows Composition, Direct2D and DirectWrite. It follows
+WinUI menu styling without hosting XAML. On Windows 11 the renderer uses a host
+backdrop for acrylic when available. It uses solid colors for high contrast,
+disabled transparency or unsupported backdrops. The menu supports nested and
+split actions, radio groups, toggles, SVG paths, glyphs, RGBA icons, keyboard
+navigation, right-to-left layout, scrolling and UI Automation.
+
+## Verification
+
+```powershell
+cargo test --locked --all-features
+cargo test --locked --no-default-features --features tray
+cargo test --locked --no-default-features --features menu
+cargo clippy --locked --all-features --all-targets -- -D warnings
+```
+
+On an interactive Windows desktop, run
+`cargo test --all-features explorer_lifecycle_and_callbacks -- --ignored`
+to register a temporary icon, exercise updates, simulate Explorer's restart
+notification and check cleanup. The test leaves Explorer running.
+
+## License
+
+[MIT](LICENSE). The menu originated in Luma. Tray handling draws on Center Dot's
+Windows integration.

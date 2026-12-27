@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "Native Windows 11 WinUI 3 DesktopAcrylic context menu (MenuFlyout) for system tray and Win32 apps"
+description = "Windows system tray management and standalone Fluent-style context menus for Rust"
 readme = "README.md"
-repository = "https://github.com/alexticker/luma"
+repository = "https://github.com/alexticker/fluent-tray"
 keywords = ["windows", "winui", "fluent", "acrylic", "tray"]
 categories = ["gui", "os::windows-apis"]
 
@@ -16,47 +16,70 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 all-features = true
 
 [features]
-default = []
-## Enables `ContextMenuBuilder::owner_window` for `winit`, `tao`, `tauri`, `egui`, etc.
-raw-window-handle = ["dep:raw-window-handle"]
+default = ["tray", "menu"]
+tray = [
+    "dep:windows",
+    "dep:windows-core",
+    "windows/Win32_Foundation",
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_System_LibraryLoader",
+    "windows/Win32_System_Registry",
+    "windows/Win32_UI_HiDpi",
+    "windows/Win32_UI_WindowsAndMessaging",
+    "windows/Win32_UI_Shell",
+]
+menu = [
+    "dep:windows",
+    "dep:windows-core",
+    "dep:windows-numerics",
+    "windows/Foundation",
+    "windows/Graphics_DirectX",
+    "windows/Graphics_Effects",
+    "windows/System",
+    "windows/UI",
+    "windows/UI_Composition",
+    "windows/UI_Composition_Desktop",
+    "windows/Win32_Foundation",
+    "windows/Win32_Globalization",
+    "windows/Win32_Graphics_Direct2D",
+    "windows/Win32_Graphics_Direct2D_Common",
+    "windows/Win32_Graphics_Direct3D",
+    "windows/Win32_Graphics_Direct3D11",
+    "windows/Win32_Graphics_DirectWrite",
+    "windows/Win32_Graphics_Dwm",
+    "windows/Win32_Graphics_Dxgi",
+    "windows/Win32_Graphics_Dxgi_Common",
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_LibraryLoader",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_Registry",
+    "windows/Win32_System_Variant",
+    "windows/Win32_System_WinRT",
+    "windows/Win32_System_WinRT_Composition",
+    "windows/Win32_System_WinRT_Graphics_Direct2D",
+    "windows/Win32_UI_Accessibility",
+    "windows/Win32_UI_Controls",
+    "windows/Win32_UI_HiDpi",
+    "windows/Win32_UI_Input_KeyboardAndMouse",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
+raw-window-handle = ["menu", "dep:raw-window-handle"]
 
 [dependencies]
 raw-window-handle = { version = "0.6", optional = true }
-windows-core = "0.62"
-windows-numerics = "0.3"
+windows = { version = "0.62", optional = true }
+windows-core = { version = "0.62", optional = true }
+windows-numerics = { version = "0.3", optional = true }
 
-[dependencies.windows]
-version = "0.62"
-features = [
-    "Foundation",
-    "Graphics_DirectX",
-    "Graphics_Effects",
-    "System",
-    "UI",
-    "UI_Composition",
-    "UI_Composition_Desktop",
-    "Win32_Foundation",
-    "Win32_Globalization",
-    "Win32_Graphics_Direct2D",
-    "Win32_Graphics_Direct2D_Common",
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_DirectWrite",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_Gdi",
-    "Win32_System_Com",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Ole",
-    "Win32_System_Registry",
-    "Win32_System_Variant",
-    "Win32_System_WinRT",
-    "Win32_System_WinRT_Composition",
-    "Win32_System_WinRT_Graphics_Direct2D",
-    "Win32_UI_Accessibility",
-    "Win32_UI_Controls",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-]
+[[example]]
+name = "tray"
+required-features = ["tray", "menu"]
+
+[[example]]
+name = "icon"
+required-features = ["tray"]
+
+[[example]]
+name = "menu"
+required-features = ["menu"]
