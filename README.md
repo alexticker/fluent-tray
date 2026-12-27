@@ -146,18 +146,6 @@ If this crate owns the icon, move the receiver into an async UI task and use
 Keep the tray handle in application state. Leave the menu detached to handle
 `TrayEvent::ContextMenu` with your own renderer.
 
-## Migrating from the earlier Git API
-
-| Previous API | Current API |
-| --- | --- |
-| `TrayEvent::MenuAction(id)` | `TrayEvent::Menu(MenuEvent::Selected(id))` |
-| `ShowOptions` | Set `MenuStyle` on the builder with `style` or `menu_style`. Pass `MenuAnchor` at display time. |
-| `show(pos, &items, opts)` | `show(&items, pos)?` for point placement |
-| `show_at_cursor(&items, opts)` | `show(&items, MenuAnchor::cursor())?` |
-| `popup` and `popup_at_cursor` | `show_blocking(&items, anchor)?` |
-| `ThreadedMenu::hide()` | Handle its `Result` with `hide()?` |
-| Root imports of advanced types | Import from `fluent_tray::menu` or `fluent_tray::tray` |
-
 ## Rendering and input
 
 The popup is drawn with Windows Composition, Direct2D and DirectWrite. It follows
